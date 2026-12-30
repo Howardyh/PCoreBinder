@@ -18,48 +18,54 @@ namespace PCoreBinder
         public static readonly FontFamily IconFont = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets");
         public static readonly FontFamily MonoFont = new FontFamily("Cascadia Mono, Consolas");
 
-        // WinUI 3 Dark Fluent 色彩 Token
-        public static readonly SolidColorBrush BgFallback = BrushFromHex("#FF1C1C1E");
-        public static readonly SolidColorBrush NavPaneBg = BrushFromHex("#38151517");
-        public static readonly SolidColorBrush ContentWellBg = BrushFromHex("#8A1E1E20");
-        public static readonly SolidColorBrush CardSurface = BrushFromHex("#C22B2B2E");
-        public static readonly SolidColorBrush CardSurfaceHover = BrushFromHex("#D6323236");
-        public static readonly SolidColorBrush CardBorder = BrushFromHex("#1DFFFFFF");
-        public static readonly SolidColorBrush SubtleItemBg = BrushFromHex("#80232326");
-        public static readonly SolidColorBrush SubtleItemHover = BrushFromHex("#A82F2F34");
-        public static readonly SolidColorBrush DividerBrush = BrushFromHex("#18FFFFFF");
+        // WinUI 3 Light Fluent 色彩 Token（Windows 11 官方浅色云母规范）
+        public static readonly SolidColorBrush BgFallback = BrushFromHex("#FFF3F3F3");
+        public static readonly SolidColorBrush NavPaneBg = BrushFromHex("#78F3F3F3");
+        public static readonly SolidColorBrush ContentWellBg = BrushFromHex("#D8F9FAFC");
+        public static readonly SolidColorBrush CardSurface = BrushFromHex("#F2FFFFFF");
+        public static readonly SolidColorBrush CardSurfaceHover = BrushFromHex("#FFFFFFFF");
+        public static readonly SolidColorBrush CardBorder = BrushFromHex("#16000000");
+        public static readonly SolidColorBrush SubtleItemBg = BrushFromHex("#FFF5F7FA");
+        public static readonly SolidColorBrush SubtleItemHover = BrushFromHex("#FFECEFF4");
+        public static readonly SolidColorBrush DividerBrush = BrushFromHex("#14000000");
 
-        public static readonly SolidColorBrush TextPrimary = BrushFromHex("#FFFFFFFF");
-        public static readonly SolidColorBrush TextSecondary = BrushFromHex("#C4FFFFFF");
-        public static readonly SolidColorBrush TextTertiary = BrushFromHex("#8AFFFFFF");
+        public static readonly SolidColorBrush TextPrimary = BrushFromHex("#E4000000");
+        public static readonly SolidColorBrush TextSecondary = BrushFromHex("#9E000000");
+        public static readonly SolidColorBrush TextTertiary = BrushFromHex("#72000000");
 
-        public static readonly SolidColorBrush Accent = BrushFromHex("#FF4CC2FF");
-        public static readonly SolidColorBrush AccentHover = BrushFromHex("#FF69CEFF");
-        public static readonly SolidColorBrush AccentPressed = BrushFromHex("#FF34A8E6");
-        public static readonly SolidColorBrush AccentDarkText = BrushFromHex("#FF061926");
-        public static readonly SolidColorBrush AccentSoftBg = BrushFromHex("#224CC2FF");
-        public static readonly SolidColorBrush AccentSoftBorder = BrushFromHex("#554CC2FF");
+        public static readonly SolidColorBrush Accent = BrushFromHex("#FF0067C0");
+        public static readonly SolidColorBrush AccentHover = BrushFromHex("#FF1874C4");
+        public static readonly SolidColorBrush AccentPressed = BrushFromHex("#FF0057A3");
+        // 浅色主题下主强调按钮/开启开关圆点/勾选对勾使用纯白文字与图元（保留字段名兼容调用方）
+        public static readonly SolidColorBrush AccentDarkText = BrushFromHex("#FFFFFFFF");
+        public static readonly SolidColorBrush AccentSoftBg = BrushFromHex("#140067C0");
+        public static readonly SolidColorBrush AccentSoftBorder = BrushFromHex("#330067C0");
 
-        // 语义状态色
-        public static readonly SolidColorBrush PCoreFg = BrushFromHex("#FF6CCB5F");
-        public static readonly SolidColorBrush PCoreBg = BrushFromHex("#246CCB5F");
-        public static readonly SolidColorBrush PCoreBorder = BrushFromHex("#556CCB5F");
+        // 浅色高对比度语义状态色
+        public static readonly SolidColorBrush PCoreFg = BrushFromHex("#FF0F7B0F");
+        public static readonly SolidColorBrush PCoreBg = BrushFromHex("#FFE6F5E6");
+        public static readonly SolidColorBrush PCoreBorder = BrushFromHex("#FF9ED89E");
 
-        public static readonly SolidColorBrush ECoreFg = BrushFromHex("#FFB4A0FF");
-        public static readonly SolidColorBrush ECoreBg = BrushFromHex("#24B4A0FF");
-        public static readonly SolidColorBrush ECoreBorder = BrushFromHex("#55B4A0FF");
+        public static readonly SolidColorBrush ECoreFg = BrushFromHex("#FF5B3CC4");
+        public static readonly SolidColorBrush ECoreBg = BrushFromHex("#FFF1EEFC");
+        public static readonly SolidColorBrush ECoreBorder = BrushFromHex("#FFC8BAF5");
 
-        public static readonly SolidColorBrush ShieldFg = BrushFromHex("#FFFCE100");
-        public static readonly SolidColorBrush ShieldBg = BrushFromHex("#22FCE100");
-        public static readonly SolidColorBrush ShieldBorder = BrushFromHex("#55FCE100");
+        public static readonly SolidColorBrush ShieldFg = BrushFromHex("#FF9A5B00");
+        public static readonly SolidColorBrush ShieldBg = BrushFromHex("#FFFFF4CE");
+        public static readonly SolidColorBrush ShieldBorder = BrushFromHex("#FFF1CF7A");
 
-        public static readonly SolidColorBrush NeutralFg = BrushFromHex("#B8FFFFFF");
-        public static readonly SolidColorBrush NeutralBg = BrushFromHex("#18FFFFFF");
-        public static readonly SolidColorBrush NeutralBorder = BrushFromHex("#26FFFFFF");
+        public static readonly SolidColorBrush NeutralFg = BrushFromHex("#FF525760");
+        public static readonly SolidColorBrush NeutralBg = BrushFromHex("#FFEEF0F4");
+        public static readonly SolidColorBrush NeutralBorder = BrushFromHex("#FFD6DBE3");
 
-        public static readonly SolidColorBrush ErrorFg = BrushFromHex("#FFFF6B6B");
-        public static readonly SolidColorBrush ErrorBg = BrushFromHex("#24FF6B6B");
+        public static readonly SolidColorBrush ErrorFg = BrushFromHex("#FFC42B1C");
+        public static readonly SolidColorBrush ErrorBg = BrushFromHex("#FFFDE7E9");
         public static readonly SolidColorBrush CloseHoverBg = BrushFromHex("#FFC42B1C");
+
+        public static readonly SolidColorBrush SubtleButtonBg = BrushFromHex("#FFFDFDFE");
+        public static readonly SolidColorBrush SubtleButtonHover = BrushFromHex("#FFF2F4F8");
+        public static readonly SolidColorBrush SubtleButtonPressed = BrushFromHex("#FFE6E9EF");
+        public static readonly SolidColorBrush SubtleButtonBorder = BrushFromHex("#24000000");
 
         public static SolidColorBrush BrushFromHex(string hex)
         {
@@ -99,7 +105,7 @@ namespace PCoreBinder
             iconBox.Width = 28;
             iconBox.Height = 28;
             iconBox.CornerRadius = new CornerRadius(6);
-            iconBox.Background = BrushFromHex("#16FFFFFF");
+            iconBox.Background = BrushFromHex("#0C000000");
             iconBox.HorizontalAlignment = HorizontalAlignment.Left;
             iconBox.VerticalAlignment = VerticalAlignment.Center;
             TextBlock icon = new TextBlock();
@@ -225,11 +231,11 @@ namespace PCoreBinder
             Button btn = new Button();
             btn.Content = BuildButtonContent(iconGlyph, text);
             btn.Style = BuildFluentButtonStyle(
-                BrushFromHex("#1AFFFFFF"),
-                BrushFromHex("#28FFFFFF"),
-                BrushFromHex("#12FFFFFF"),
+                SubtleButtonBg,
+                SubtleButtonHover,
+                SubtleButtonPressed,
                 TextPrimary,
-                BrushFromHex("#24FFFFFF"),
+                SubtleButtonBorder,
                 new CornerRadius(5),
                 padding);
             btn.Cursor = Cursors.Hand;
@@ -241,11 +247,11 @@ namespace PCoreBinder
             Button btn = new Button();
             btn.Content = BuildButtonContent(iconGlyph, text);
             btn.Style = BuildFluentButtonStyle(
-                ECoreFg,
-                BrushFromHex("#FFC9BAFF"),
-                BrushFromHex("#FF9C84F5"),
-                BrushFromHex("#FF160B2E"),
-                ECoreFg,
+                BrushFromHex("#FF6344F5"),
+                BrushFromHex("#FF7357F7"),
+                BrushFromHex("#FF5134DB"),
+                BrushFromHex("#FFFFFFFF"),
+                BrushFromHex("#FF6344F5"),
                 new CornerRadius(5),
                 padding);
             btn.Cursor = Cursors.Hand;
@@ -262,14 +268,22 @@ namespace PCoreBinder
             tb.Text = iconGlyph;
             tb.FontFamily = IconFont;
             tb.FontSize = 10;
-            tb.Foreground = TextSecondary;
             tb.HorizontalAlignment = HorizontalAlignment.Center;
             tb.VerticalAlignment = VerticalAlignment.Center;
             btn.Content = tb;
 
-            Brush hoverBg = isDangerClose ? CloseHoverBg : BrushFromHex("#1EFFFFFF");
-            Brush pressBg = isDangerClose ? BrushFromHex("#FFA62316") : BrushFromHex("#12FFFFFF");
-            btn.Style = BuildFluentButtonStyle(Brushes.Transparent, hoverBg, pressBg, TextPrimary, Brushes.Transparent, new CornerRadius(0), new Thickness(0));
+            Brush hoverBg = isDangerClose ? CloseHoverBg : BrushFromHex("#10000000");
+            Brush pressBg = isDangerClose ? BrushFromHex("#FFA62316") : BrushFromHex("#1A000000");
+            Style st = BuildFluentButtonStyle(Brushes.Transparent, hoverBg, pressBg, TextSecondary, Brushes.Transparent, new CornerRadius(0), new Thickness(0));
+            if (isDangerClose)
+            {
+                Trigger hoverFg = new Trigger();
+                hoverFg.Property = UIElement.IsMouseOverProperty;
+                hoverFg.Value = true;
+                hoverFg.Setters.Add(new Setter(Control.ForegroundProperty, Brushes.White));
+                st.Triggers.Add(hoverFg);
+            }
+            btn.Style = st;
             return btn;
         }
 
@@ -369,15 +383,15 @@ namespace PCoreBinder
             FrameworkElementFactory track = new FrameworkElementFactory(typeof(Border));
             track.Name = "track";
             track.SetValue(Border.CornerRadiusProperty, new CornerRadius(11));
-            track.SetValue(Border.BackgroundProperty, BrushFromHex("#22181818"));
-            track.SetValue(Border.BorderBrushProperty, BrushFromHex("#99FFFFFF"));
+            track.SetValue(Border.BackgroundProperty, BrushFromHex("#FFF5F6F8"));
+            track.SetValue(Border.BorderBrushProperty, BrushFromHex("#6E000000"));
             track.SetValue(Border.BorderThicknessProperty, new Thickness(1));
 
             FrameworkElementFactory thumb = new FrameworkElementFactory(typeof(Ellipse));
             thumb.Name = "thumb";
             thumb.SetValue(FrameworkElement.WidthProperty, 12.0);
             thumb.SetValue(FrameworkElement.HeightProperty, 12.0);
-            thumb.SetValue(Shape.FillProperty, BrushFromHex("#CCFFFFFF"));
+            thumb.SetValue(Shape.FillProperty, BrushFromHex("#8C000000"));
             thumb.SetValue(FrameworkElement.HorizontalAlignmentProperty, HorizontalAlignment.Left);
             thumb.SetValue(FrameworkElement.VerticalAlignmentProperty, VerticalAlignment.Center);
             thumb.SetValue(FrameworkElement.MarginProperty, new Thickness(4, 0, 0, 0));
@@ -446,8 +460,8 @@ namespace PCoreBinder
             box.SetValue(FrameworkElement.WidthProperty, 18.0);
             box.SetValue(FrameworkElement.HeightProperty, 18.0);
             box.SetValue(Border.CornerRadiusProperty, new CornerRadius(4));
-            box.SetValue(Border.BackgroundProperty, BrushFromHex("#24141414"));
-            box.SetValue(Border.BorderBrushProperty, BrushFromHex("#88FFFFFF"));
+            box.SetValue(Border.BackgroundProperty, BrushFromHex("#FFFFFFFF"));
+            box.SetValue(Border.BorderBrushProperty, BrushFromHex("#6E000000"));
             box.SetValue(Border.BorderThicknessProperty, new Thickness(1));
 
             FrameworkElementFactory check = new FrameworkElementFactory(typeof(TextBlock));
@@ -488,8 +502,8 @@ namespace PCoreBinder
             tb.FontSize = 12.5;
             tb.Foreground = TextPrimary;
             tb.CaretBrush = Accent;
-            tb.Background = BrushFromHex("#8818181A");
-            tb.BorderBrush = BrushFromHex("#28FFFFFF");
+            tb.Background = BrushFromHex("#FFFFFFFF");
+            tb.BorderBrush = BrushFromHex("#2A000000");
             tb.BorderThickness = new Thickness(1);
             tb.Padding = new Thickness(10, 6, 10, 6);
             tb.Tag = placeholder;
@@ -535,7 +549,7 @@ namespace PCoreBinder
             focused.Property = UIElement.IsKeyboardFocusedProperty;
             focused.Value = true;
             focused.Setters.Add(new Setter(Border.BorderBrushProperty, Accent, "bd"));
-            focused.Setters.Add(new Setter(Border.BackgroundProperty, BrushFromHex("#CC141416"), "bd"));
+            focused.Setters.Add(new Setter(Border.BackgroundProperty, BrushFromHex("#FFFFFFFF"), "bd"));
             tpl.Triggers.Add(focused);
 
             tb.Template = tpl;
@@ -558,7 +572,7 @@ namespace PCoreBinder
                 "<Track.DecreaseRepeatButton><RepeatButton Command=\"ScrollBar.PageUpCommand\" Opacity=\"0\" Focusable=\"false\"/></Track.DecreaseRepeatButton>" +
                 "<Track.IncreaseRepeatButton><RepeatButton Command=\"ScrollBar.PageDownCommand\" Opacity=\"0\" Focusable=\"false\"/></Track.IncreaseRepeatButton>" +
                 "<Track.Thumb><Thumb><Thumb.Template><ControlTemplate TargetType=\"Thumb\">" +
-                "<Border CornerRadius=\"3\" Background=\"#50FFFFFF\" Margin=\"0,2,0,2\"/>" +
+                "<Border CornerRadius=\"3\" Background=\"#3D000000\" Margin=\"0,2,0,2\"/>" +
                 "</ControlTemplate></Thumb.Template></Thumb></Track.Thumb>" +
                 "</Track>" +
                 "</Grid>" +
@@ -576,7 +590,7 @@ namespace PCoreBinder
             container.Margin = new Thickness(8, 2, 8, 2);
             container.CornerRadius = new CornerRadius(6);
             container.Cursor = Cursors.Hand;
-            container.Background = selected ? BrushFromHex("#1AFFFFFF") : Brushes.Transparent;
+            container.Background = selected ? BrushFromHex("#FFE8EEF6") : Brushes.Transparent;
 
             Grid grid = new Grid();
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(8) });
@@ -622,7 +636,7 @@ namespace PCoreBinder
             {
                 if (indicator.Background == Brushes.Transparent)
                 {
-                    container.Background = BrushFromHex("#10FFFFFF");
+                    container.Background = BrushFromHex("#0B000000");
                 }
             };
             container.MouseLeave += delegate
@@ -654,7 +668,7 @@ namespace PCoreBinder
             TextBlock icon = (TextBlock)parts[1];
             TextBlock text = (TextBlock)parts[2];
 
-            container.Background = selected ? BrushFromHex("#1CFFFFFF") : Brushes.Transparent;
+            container.Background = selected ? BrushFromHex("#FFE8EEF6") : Brushes.Transparent;
             indicator.Background = selected ? Accent : Brushes.Transparent;
             icon.Foreground = selected ? Accent : TextSecondary;
             text.Foreground = selected ? TextPrimary : TextSecondary;
@@ -734,7 +748,7 @@ namespace PCoreBinder
             b.Width = size;
             b.Height = size;
             b.CornerRadius = new CornerRadius(size * 0.22);
-            b.Background = BrushFromHex("#FF1E293B");
+            b.Background = BrushFromHex("#FFF0F6FF");
             b.BorderBrush = Accent;
             b.BorderThickness = new Thickness(1.5);
             TextBlock tb = new TextBlock();

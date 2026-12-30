@@ -171,7 +171,7 @@ namespace PCoreBinder
                     source.CompositionTarget.BackgroundColor = Colors.Transparent;
                 }
 
-                int dark = 1;
+                int dark = 0;
                 NativeMethods.DwmSetWindowAttribute(hwnd, NativeMethods.DWMWA_USE_IMMERSIVE_DARK_MODE, ref dark, sizeof(int));
 
                 int round = NativeMethods.DWMWCP_ROUND;
@@ -507,7 +507,7 @@ namespace PCoreBinder
             footSp.Children.Add(_sidebarStatsTb);
 
             Border footCard = new Border();
-            footCard.Background = WinUiControls.BrushFromHex("#55242428");
+            footCard.Background = WinUiControls.CardSurface;
             footCard.BorderBrush = WinUiControls.CardBorder;
             footCard.BorderThickness = new Thickness(1);
             footCard.CornerRadius = new CornerRadius(8);
@@ -1182,7 +1182,7 @@ namespace PCoreBinder
             logCardGrid.Children.Add(logHead);
 
             Border logBg = new Border();
-            logBg.Background = WinUiControls.BrushFromHex("#88121214");
+            logBg.Background = WinUiControls.BrushFromHex("#FFF5F7FA");
             logBg.BorderBrush = WinUiControls.CardBorder;
             logBg.BorderThickness = new Thickness(1);
             logBg.CornerRadius = new CornerRadius(6);
@@ -1213,7 +1213,7 @@ namespace PCoreBinder
                 bool active = sec == _config.BindDelaySeconds;
                 _delayButtons[i].Style = active
                     ? WinUiControls.BuildFluentButtonStyle(WinUiControls.Accent, WinUiControls.AccentHover, WinUiControls.AccentPressed, WinUiControls.AccentDarkText, WinUiControls.Accent, new CornerRadius(5), new Thickness(10, 4, 10, 4))
-                    : WinUiControls.BuildFluentButtonStyle(WinUiControls.BrushFromHex("#1AFFFFFF"), WinUiControls.BrushFromHex("#28FFFFFF"), WinUiControls.BrushFromHex("#12FFFFFF"), WinUiControls.TextPrimary, WinUiControls.BrushFromHex("#24FFFFFF"), new CornerRadius(5), new Thickness(10, 4, 10, 4));
+                    : WinUiControls.BuildFluentButtonStyle(WinUiControls.SubtleButtonBg, WinUiControls.SubtleButtonHover, WinUiControls.SubtleButtonPressed, WinUiControls.TextPrimary, WinUiControls.SubtleButtonBorder, new CornerRadius(5), new Thickness(10, 4, 10, 4));
             }
         }
 
@@ -2087,18 +2087,18 @@ namespace PCoreBinder
             DrawingVisual dv = new DrawingVisual();
             using (DrawingContext dc = dv.RenderOpen())
             {
-                // 模拟 Win11 深色云母 Mica 渐变桌面合成背景，确保离屏截图呈现真实观感
+                // 模拟 Win11 浅色云母 Mica 渐变桌面合成背景，确保离屏截图呈现真实观感
                 LinearGradientBrush micaSim = new LinearGradientBrush(
-                    Color.FromRgb(18, 22, 30),
-                    Color.FromRgb(26, 26, 32),
+                    Color.FromRgb(240, 243, 249),
+                    Color.FromRgb(246, 247, 251),
                     new Point(0, 0),
                     new Point(1, 1));
-                dc.DrawRoundedRectangle(micaSim, new Pen(WinUiControls.BrushFromHex("#33FFFFFF"), 1), new Rect(0, 0, w, h), 8, 8);
+                dc.DrawRoundedRectangle(micaSim, new Pen(WinUiControls.BrushFromHex("#22000000"), 1), new Rect(0, 0, w, h), 8, 8);
 
-                // 右上角微弱青蓝云母光泽
+                // 右上角微弱氟利昂蓝云母光泽
                 RadialGradientBrush glow = new RadialGradientBrush(
-                    Color.FromArgb(46, 76, 194, 255),
-                    Color.FromArgb(0, 76, 194, 255));
+                    Color.FromArgb(26, 0, 103, 192),
+                    Color.FromArgb(0, 0, 103, 192));
                 dc.DrawEllipse(glow, null, new Point(w * 0.85, h * 0.08), w * 0.55, h * 0.5);
 
                 VisualBrush vb = new VisualBrush(_rootFrame);
