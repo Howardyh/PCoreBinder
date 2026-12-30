@@ -415,6 +415,21 @@ namespace PCoreBinder
             probe.PruneExitedPids(live);
             Check(probe.CircuitBrokenCount == 1, "已消失 PID 未清理");
             log("[PASS] Circuit Breaker: 错误 5 熔断，同实例及未知时间隔离，复用与退出释放");
+
+            // 模拟还原时旧快照的 PID 已复用，打开新实例即被拒绝。
+            probe = new AntiCheatGuard();
+            ApplyResult stale = new ApplyResult { InstanceKey = probe.BuildInstanceKey(pid, 1) };
+            denied = probe.Win32Failure(stale, pid, "打开进程", NativeMethods.ERROR_ACCESS_DENIED, true);
+            Check(denied.Status == ApplyStatus.AccessDeniedNow && denied.InstanceKey == probe.BuildInstanceKey(pid, 0),
+                "不能用旧快照的预期实例键标记新进程的熔断");
+            for (int round = 0; round < 2; round++)
+            {
+                Dictionary<int, long> observed = probe.PruneExitedPids(live, live);
+                Check(observed != null && observed.ContainsKey(pid) && probe.BuildInstanceKey(pid, observed[pid]) == key &&
+                    probe.InspectSelfForTest(false).Status == ApplyStatus.CircuitBroken,
+                    "共享快照中的新创建时间不能解开未知时间熔断");
+            }
+            log("[PASS] Denied Restore: 打开失败丢弃旧实例键，连续两轮快照仍按 PID 隔离");
         }
 
         // 除显式的自身测试外，所有绑定回归只操作下列内存快照。
@@ -425,6 +440,8 @@ namespace PCoreBinder
             internal readonly int[] Reads = new int[3], Writes = new int[3];
             internal long Created = 1;
             internal string LastName;
+            internal ulong? MaskAfterHardWrite;
+            internal bool FailSoftWrite;
 
             internal override ApplyResult Inspect(int pid, string name, bool readCpuSets)
             {
@@ -439,13 +456,15 @@ namespace PCoreBinder
             {
                 ApplyResult result = Inspect(pid, name, soft);
                 Check(expectedKey == result.InstanceKey, "不能向其他实例写入");
+                if (soft && FailSoftWrite)
+                    return new ApplyResult { Status = ApplyStatus.Failed, Message = "模拟软引导写入失败" };
                 if (soft ? SameCpuSets(Sets[pid], ids) : Masks[pid] == target)
                     result.Status = ApplyStatus.AlreadyBound;
                 else
                 {
                     Writes[pid]++;
                     if (soft) Sets[pid] = ids;
-                    else Masks[pid] = target;
+                    else Masks[pid] = MaskAfterHardWrite ?? target;
                 }
                 result.AppliedMask = target;
                 return result;
@@ -572,6 +591,104 @@ namespace PCoreBinder
             monitor.RunMonitorCycle(index, true);
             Check(guard.Masks[2] == 7 && monitor.ActiveBoundGameCount == 0, "主动停用未还原已托管目标");
             log("[PASS] Pause and Release: 暂停巡检零访问，主动停用按快照收尾");
+
+            TestModeTransitions(topology, log);
+            TestReusedSnapshot(topology, log);
+            TestUnmappedCpuSets(topology, log);
+        }
+
+        private static void TestModeTransitions(CpuTopologyService topology, Action<string> log)
+        {
+            const string exe = "helper.exe";
+            ProcessMonitorService.ProcessIndex index = new ProcessMonitorService.ProcessIndex { ForegroundPid = 3 };
+            index.Live.Add(1);
+            index.ByName["helper"] = new List<int> { 1 };
+            AppConfig cfg = new AppConfig { BindDelaySeconds = 0 };
+            cfg.BackgroundRules.Add(new BackgroundRuleItem { ProcessName = exe });
+            // 第二轮模拟刚还原全核，外部程序随即重新施加互斥的硬限制。
+            foreach (bool changed in new bool[] { false, true })
+            {
+                ProbeGuard probe = new ProbeGuard();
+                ProcessMonitorService monitor = new ProcessMonitorService(topology, probe, cfg);
+                cfg.UseSoftCpuSets = false;
+                Check(monitor.ProcessBackgroundRules(index, true, false) == 1 && probe.Masks[1] == topology.ECoreMask,
+                    "手动压小核未建立硬绑定快照");
+                cfg.UseSoftCpuSets = true;
+                if (changed) probe.MaskAfterHardWrite = topology.ECoreMask;
+                ApplyResult result = monitor.BindProcessToPCores(1, exe);
+                if (changed)
+                    Check(result.Status == ApplyStatus.Failed && result.Message.Contains("冲突") &&
+                        probe.Writes[1] == 2 && probe.Sets[1].Length == 0 && monitor.ActiveBoundGameCount == 0,
+                        "还原后未二次核对硬掩码");
+                else
+                    Check(result.Status == ApplyStatus.Success && probe.Masks[1] == topology.AllCoreMask &&
+                        AntiCheatGuard.SameCpuSets(probe.Sets[1], topology.PCoreCpuSetIds) &&
+                        monitor.ActiveDemotedBgCount == 0 && monitor.ActiveBoundGameCount == 1,
+                        "本程序的硬压小核阻断了软引导大核");
+            }
+            log("[PASS] Hard to Soft: 手动压小核后可切软引导大核，还原后再次校验硬掩码");
+
+            cfg.Presets.Add(new PresetItem { ProcessName = exe });
+            cfg.UseSoftCpuSets = false;
+            ProbeGuard guard = new ProbeGuard();
+            ProcessMonitorService service = new ProcessMonitorService(topology, guard, cfg);
+            service.RunMonitorCycle(index);
+            Check(guard.Masks[1] == topology.PCoreMask, "预设首次绑定失败");
+            cfg.UseSoftCpuSets = true;
+            guard.FailSoftWrite = true;
+            service.RunMonitorCycle(index);
+            Check(guard.Masks[1] == topology.AllCoreMask && service.ActiveBoundGameCount == 0 &&
+                service.Logs[0].Message == "模拟软引导写入失败", "未走到还原后的替换失败路径");
+            cfg.UseSoftCpuSets = false;
+            service.RunMonitorCycle(index);
+            Check(guard.Writes[1] == 3 && guard.Masks[1] == topology.PCoreMask && service.ActiveBoundGameCount == 1,
+                "切回硬模式时沿用了已还原的绑定策略");
+            log("[PASS] Policy Retry: 旧快照还原后替换失败，切回原策略仍能重绑");
+        }
+
+        private static void TestReusedSnapshot(CpuTopologyService topology, Action<string> log)
+        {
+            foreach (bool renamed in new bool[] { true, false })
+            {
+                ProbeGuard guard = new ProbeGuard();
+                AppConfig cfg = new AppConfig { AutoMonitorEnabled = false };
+                ProcessMonitorService monitor = new ProcessMonitorService(topology, guard, cfg);
+                ProcessMonitorService.ProcessIndex index = new ProcessMonitorService.ProcessIndex();
+                index.Live.Add(1);
+                index.ByName["game"] = new List<int> { 1 };
+                Check(monitor.BindProcessToPCores(1, "game.exe").Status == ApplyStatus.Success, "未建立游戏快照");
+                int reads = guard.Reads[1];
+                monitor.RunMonitorCycle(index);
+                Check(monitor.ActiveBoundGameCount == 1, "时间未知不能丢弃同名进程的快照");
+                if (renamed)
+                {
+                    index.ByName.Clear();
+                    index.ByName["other"] = new List<int> { 1 };
+                }
+                else
+                    index.CreationTimes = new Dictionary<int, long> { { 1, ++guard.Created } };
+                monitor.RunMonitorCycle(index);
+                Check(monitor.ActiveBoundGameCount == 0 && monitor.RestoreAllTrackedProcesses() == 0 &&
+                    guard.Reads[1] == reads && guard.Writes[1] == 1, "PID 复用后未无句柄清除旧游戏快照");
+            }
+            log("[PASS] Snapshot Reuse: 暂停时按异名或新创建时间清理旧快照，零目标访问");
+        }
+
+        private static void TestUnmappedCpuSets(CpuTopologyService topology, Action<string> log)
+        {
+            RunningProcessInfo info = new RunningProcessInfo { AffinityMask = topology.ECoreMask };
+            ProcessMonitorService monitor = new ProcessMonitorService(new CpuTopologyService(new List<CoreInfo>()),
+                new ProbeGuard(), new AppConfig());
+            monitor.DescribeCpuSets(info, topology.PCoreCpuSetIds);
+            Check(info.Kind == AffinityKind.Custom && info.StatusText == "自定义 CPU Sets", "空拓扑误报冲突");
+            monitor = new ProcessMonitorService(topology, new ProbeGuard(), new AppConfig());
+            monitor.DescribeCpuSets(info, new uint[] { 99 });
+            Check(info.StatusText == "自定义 CPU Sets", "未知 ID 误报冲突");
+            monitor.DescribeCpuSets(info, new uint[] { 10, 99 });
+            Check(info.StatusText == "自定义 CPU Sets", "部分映射误报冲突");
+            monitor.DescribeCpuSets(info, topology.PCoreCpuSetIds);
+            Check(info.StatusText == "CPU Sets 冲突", "有效且无交集的集合应报告冲突");
+            log("[PASS] Set Mapping: 空拓扑及不完整映射保留自定义，完整映射仍识别冲突");
         }
 
         private static void TestBadge(Action<string> log)

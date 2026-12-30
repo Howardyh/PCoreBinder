@@ -44,6 +44,7 @@ namespace PCoreBinder
         public string ProcessName { get; set; }
         public string InstanceKey { get; set; }
         public ulong OriginalMask { get; set; }
+        public ulong AppliedMask { get; set; }
         // null 表示硬掩码快照，空数组表示原先没有指定默认 CPU Sets。
         public uint[] OriginalCpuSetIds { get; set; }
         public bool Background { get; set; }
@@ -169,6 +170,8 @@ namespace PCoreBinder
         {
             internal int ForegroundPid;
             internal readonly HashSet<int> Live = new HashSet<int>();
+            internal Dictionary<int, long> CreationTimes;
+            internal readonly HashSet<int> UnresolvedNames = new HashSet<int>();
             internal readonly Dictionary<string, List<int>> ByName =
                 new Dictionary<string, List<int>>(StringComparer.OrdinalIgnoreCase);
 
@@ -192,11 +195,13 @@ namespace PCoreBinder
                 {
                     int pid = process.Id;
                     index.Live.Add(pid);
-                    if (pid <= 4 || pid == _selfPid || _currentSessionId <= 0 ||
-                        GetSessionIdSafe(process) != _currentSessionId) continue;
+                    if (pid <= 4 || pid == _selfPid || _currentSessionId <= 0) continue;
+                    int session = GetSessionIdSafe(process);
+                    if (session < 0) index.UnresolvedNames.Add(pid);
+                    if (session != _currentSessionId) continue;
                     string name;
                     try { name = process.ProcessName; }
-                    catch (InvalidOperationException) { continue; }
+                    catch (InvalidOperationException) { index.UnresolvedNames.Add(pid); continue; }
                     if (_guard.IsProtectedName(name + ".exe")) continue;
                     List<int> ids;
                     if (!index.ByName.TryGetValue(name, out ids))
@@ -218,7 +223,7 @@ namespace PCoreBinder
             }
 
             if (!index.Live.Contains(_selfPid)) return null;
-            _guard.PruneExitedPids(index.Live);
+            index.CreationTimes = _guard.PruneExitedPids(index.Live, _tracked.Keys);
             return index;
         }
 
@@ -226,7 +231,18 @@ namespace PCoreBinder
         {
             foreach (int pid in new List<int>(_tracked.Keys))
             {
-                if (!index.Live.Contains(pid)) _tracked.Remove(pid);
+                SavedMaskRecord record = _tracked[pid];
+                long created;
+                // 暂停时同样清理已复用的 PID。缺少时间或名称证据时保留可还原的快照。
+                if (!index.Live.Contains(pid) ||
+                    (!index.UnresolvedNames.Contains(pid) && !index.Find(record.ProcessName).Contains(pid)) ||
+                    (index.CreationTimes != null && index.CreationTimes.TryGetValue(pid, out created) &&
+                     created > 0 && record.InstanceKey != _guard.BuildInstanceKey(pid, created)))
+                {
+                    _tracked.Remove(pid);
+                    _instances.Remove(pid);
+                    _firstSeenUtc.Remove(record.InstanceKey);
+                }
             }
             foreach (int pid in new List<int>(_instances.Keys))
             {
@@ -301,8 +317,25 @@ namespace PCoreBinder
                 : _guard.RestoreCpuSets(record.Pid, exe, record.OriginalMask, record.OriginalCpuSetIds, record.InstanceKey);
             // 失败的快照留给用户再次还原，错误 5 的实例由守卫拦截，不会再次打开。
             if (Succeeded(result) || result.Status == ApplyStatus.ProcessExited)
+            {
                 _tracked.Remove(record.Pid);
+                // 从还原成功起，旧策略就已失效。后续读取或写入替代策略可能失败。
+                InstanceState instance;
+                if (_instances.TryGetValue(record.Pid, out instance) && instance.Key == record.InstanceKey)
+                    instance.GameApplied = false;
+            }
             return result;
+        }
+
+        private bool SoftTargetConflicts(int pid, ApplyResult state, ulong target)
+        {
+            ulong mask = state.PreviousMask;
+            SavedMaskRecord saved;
+            // 只预判本程序即将撤销的硬限制。外部调整过的硬掩码仍按当前值检查。
+            if (_tracked.TryGetValue(pid, out saved) && saved.InstanceKey == state.InstanceKey &&
+                saved.OriginalCpuSetIds == null && saved.AppliedMask == mask)
+                mask = saved.OriginalMask;
+            return AntiCheatGuard.ConflictsWithHardMask(mask, target);
         }
 
         private ApplyResult ApplyTracked(int pid, string name, ApplyResult state, bool background, bool automatic)
@@ -314,7 +347,7 @@ namespace PCoreBinder
             bool soft = _config.UseSoftCpuSets;
             if (target == 0 || (soft && (ids == null || ids.Length == 0)))
                 return new ApplyResult { Status = ApplyStatus.Failed, Message = "目标核心不可用，已跳过" };
-            if (soft && AntiCheatGuard.ConflictsWithHardMask(state.PreviousMask, target))
+            if (soft && SoftTargetConflicts(pid, state, target))
                 return CpuSetConflict(pid);
 
             SavedMaskRecord record;
@@ -358,14 +391,18 @@ namespace PCoreBinder
             if (!Succeeded(result)) return result;
             if (result.Status == ApplyStatus.Success && record == null)
             {
-                _tracked[pid] = new SavedMaskRecord
+                _tracked[pid] = record = new SavedMaskRecord
                 {
                     Pid = pid, ProcessName = name, InstanceKey = result.InstanceKey,
                     OriginalMask = result.PreviousMask, OriginalCpuSetIds = soft ? result.PreviousCpuSetIds : null,
                     Background = background, Automatic = automatic
                 };
             }
-            if (record != null && manual) record.Automatic = false;
+            if (record != null)
+            {
+                if (!soft) record.AppliedMask = target;
+                if (manual) record.Automatic = false;
+            }
 
             InstanceState instance = Instance(pid, state.InstanceKey);
             if (!background)
@@ -392,7 +429,7 @@ namespace PCoreBinder
         {
             ulong target = background ? _topology.ECoreMask : _topology.GetEffectivePCoreMask(_config.PrimaryThreadsOnly);
             bool conflict = _config.UseSoftCpuSets && target != 0 &&
-                AntiCheatGuard.ConflictsWithHardMask(state.PreviousMask, target);
+                SoftTargetConflicts(pid, state, target);
             if (conflict && (!automatic || !instance.ConflictReported)) ReportFailure(CpuSetConflict(pid), true);
             instance.ConflictReported = conflict;
             return conflict;
@@ -449,7 +486,6 @@ namespace PCoreBinder
                 if (!release) continue;
                 ApplyResult result = RestoreRecord(record);
                 if (!Succeeded(result)) ReportFailure(result, false);
-                else if (!record.Background) Instance(record.Pid, record.InstanceKey).GameApplied = false;
             }
 
             HashSet<string> waitingKeys = new HashSet<string>(StringComparer.Ordinal);
@@ -582,7 +618,7 @@ namespace PCoreBinder
             }
         }
 
-        private int ProcessBackgroundRules(ProcessIndex index, bool apply, bool automatic, bool silentIfNoChange = true)
+        internal int ProcessBackgroundRules(ProcessIndex index, bool apply, bool automatic, bool silentIfNoChange = true)
         {
             HashSet<string> presets = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (PresetItem preset in _config.Presets)
@@ -969,16 +1005,23 @@ namespace PCoreBinder
             return result;
         }
 
-        private void DescribeCpuSets(RunningProcessInfo info, uint[] ids)
+        internal void DescribeCpuSets(RunningProcessInfo info, uint[] ids)
         {
             AffinityKind kind = ClassifyCpuSets(ids, _topology.PCoreCpuSetIds,
                 _topology.PCorePrimaryCpuSetIds, _topology.ECoreCpuSetIds);
             if (kind == AffinityKind.Unknown) return;
 
             ulong mask = 0;
+            int mapped = 0;
             foreach (CoreInfo core in _topology.Cores)
-                if (Array.IndexOf(ids, core.CpuSetId) >= 0) mask |= 1UL << core.LogicalIndex;
-            if (AntiCheatGuard.ConflictsWithHardMask(info.AffinityMask, mask))
+            {
+                if (Array.IndexOf(ids, core.CpuSetId) < 0) continue;
+                mask |= 1UL << core.LogicalIndex;
+                mapped++;
+            }
+            if (mask == 0 || mapped != ids.Length)
+                kind = AffinityKind.Custom;
+            else if (info.AffinityMask != 0 && AntiCheatGuard.ConflictsWithHardMask(info.AffinityMask, mask))
             {
                 info.Kind = AffinityKind.Custom;
                 info.StatusText = "CPU Sets 冲突";

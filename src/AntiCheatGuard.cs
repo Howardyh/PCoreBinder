@@ -110,27 +110,31 @@ namespace PCoreBinder
             return pid.ToString() + "_" + creationTime.ToString();
         }
 
-        // 用系统快照判断复用，绝不为探测创建时间而重新打开被拒绝的进程。
-        internal void PruneExitedPids(HashSet<int> livePids)
+        // 熔断和还原记录共用一次系统快照，不为核对创建时间打开目标句柄。
+        internal Dictionary<int, long> PruneExitedPids(HashSet<int> livePids, IEnumerable<int> trackedPids = null)
         {
-            if (livePids == null || !livePids.Contains(_selfPid)) return;
+            if (livePids == null || !livePids.Contains(_selfPid)) return null;
             lock (_lockObj)
             {
-                if (_circuitBroken.Count == 0) return;
-                HashSet<int> known = new HashSet<int>();
+                HashSet<int> wanted = new HashSet<int>();
+                if (trackedPids != null) wanted.UnionWith(trackedPids);
                 foreach (int pid in new List<int>(_circuitBroken.Keys))
                 {
                     if (!livePids.Contains(pid)) _circuitBroken.Remove(pid);
-                    else if (_circuitBroken[pid] != BuildInstanceKey(pid, 0)) known.Add(pid);
+                    else if (_circuitBroken[pid] != BuildInstanceKey(pid, 0)) wanted.Add(pid);
                 }
-                if (known.Count == 0) return;
-                Dictionary<int, long> observed = ReadCreationTimes(known);
-                if (observed == null) return;
+                if (wanted.Count == 0) return null;
+                Dictionary<int, long> observed = ReadCreationTimes(wanted);
+                if (observed == null) return null;
                 foreach (KeyValuePair<int, long> entry in observed)
                 {
-                    if (_circuitBroken[entry.Key] != BuildInstanceKey(entry.Key, entry.Value))
+                    // 即使托管记录提供了这个 PID，未知时间的熔断也只能在 PID 消失时释放。
+                    string denied;
+                    if (_circuitBroken.TryGetValue(entry.Key, out denied) &&
+                        denied != BuildInstanceKey(entry.Key, 0) && denied != BuildInstanceKey(entry.Key, entry.Value))
                         _circuitBroken.Remove(entry.Key);
                 }
+                return observed;
             }
         }
 
@@ -243,19 +247,20 @@ namespace PCoreBinder
             return result;
         }
 
-        internal ApplyResult Win32Failure(ApplyResult result, int pid, string operation, int error, bool opening)
+        internal ApplyResult Win32Failure(ApplyResult result, int pid, string operation, int error, bool opening,
+            bool checkingSession = false)
         {
             result.Win32Error = error;
             if (error == NativeMethods.ERROR_ACCESS_DENIED)
             {
                 // 初次打开或读取时间即遭拒绝时，无法获取创建时间。保守锁定该 PID，绝不使用 0 时间写入。
-                if (result.InstanceKey == null) result.InstanceKey = BuildInstanceKey(pid, 0);
+                if (opening || string.IsNullOrEmpty(result.InstanceKey)) result.InstanceKey = BuildInstanceKey(pid, 0);
                 lock (_lockObj) _circuitBroken[pid] = result.InstanceKey;
                 return Stop(result, ApplyStatus.AccessDeniedNow,
                     string.Format("PID {0} {1}被拒绝（错误码 5），已熔断，不再重试", pid, operation));
             }
 
-            if (opening && error == NativeMethods.ERROR_INVALID_PARAMETER)
+            if ((opening || checkingSession) && error == NativeMethods.ERROR_INVALID_PARAMETER)
                 return Stop(result, ApplyStatus.ProcessExited, string.Format("PID {0} 已退出", pid));
             return Stop(result, ApplyStatus.Failed, string.Format("PID {0} {1}失败，Win32 错误码 {2}", pid, operation, error));
         }
@@ -277,7 +282,7 @@ namespace PCoreBinder
             {
                 uint session;
                 if (!NativeMethods.ProcessIdToSessionId(pid, out session))
-                    return Win32Failure(result, pid, "校验会话", Marshal.GetLastWin32Error(), true);
+                    return Win32Failure(result, pid, "校验会话", Marshal.GetLastWin32Error(), false, checkingSession: true);
                 if (session == 0 || session != _session)
                     return Stop(result, ApplyStatus.BlockedBlacklist, "系统或其他用户会话，已跳过");
 
@@ -320,7 +325,8 @@ namespace PCoreBinder
         private ApplyResult Access(int pid, string name, string expectedKey, ulong? target,
             uint[] ids, bool soft, bool skipForeground, bool selfTest, bool restoringCpuSets = false)
         {
-            ApplyResult result = new ApplyResult { AppliedMask = target.GetValueOrDefault(), InstanceKey = expectedKey };
+            // expectedKey 仅用于比较。只有当前句柄的 GetProcessTimes 成功后才能确认实例。
+            ApplyResult result = new ApplyResult { AppliedMask = target.GetValueOrDefault() };
             if (!selfTest && (pid <= 4 || pid == _selfPid || _session <= 0 || IsProtectedName(name)))
                 return Stop(result, ApplyStatus.BlockedBlacklist,
                     string.Format("已拦截受保护进程 {0}（系统/反作弊黑名单）", EnsureExeSuffix(name)));
@@ -361,10 +367,7 @@ namespace PCoreBinder
                                                   : NativeMethods.PROCESS_QUERY_LIMITED_INFORMATION;
                     handle = NativeMethods.OpenProcess(rights, false, pid);
                     if (handle == IntPtr.Zero)
-                    {
-                        result.InstanceKey = expectedKey;
                         return Win32Failure(result, pid, "打开进程", Marshal.GetLastWin32Error(), true);
-                    }
 
                     result = ReadState(handle, pid, name, expectedKey, soft, selfTest, result);
                     if (!target.HasValue || result.Status != ApplyStatus.Success) return result;
