@@ -51,6 +51,7 @@ namespace PCoreBinder
         private Button[] _delayButtons;
         private int _logRefreshPending;
         private int _stateRefreshPending;
+        private bool _loadFailureShown;
 
         private volatile bool _forceExit;
         private bool _disposed;
@@ -597,7 +598,7 @@ namespace PCoreBinder
             {
                 _config.AutoMonitorEnabled = val;
                 SaveConfig();
-                if (!_isDemoMode && !val) _monitor.RunMonitorCycle();
+                if (!_isDemoMode) _monitor.ReconcileRules();
                 UpdateStatsAndTray();
                 _monitor.AddLog(LogLevel.Info, val ? "已开启后台自动监控预设" : "已暂停后台自动监控预设");
             });
@@ -889,7 +890,7 @@ namespace PCoreBinder
             {
                 _config.AutoDemoteBgOnGame = v;
                 SaveConfig();
-                if (!_isDemoMode && !v) _monitor.RunMonitorCycle();
+                if (!_isDemoMode) _monitor.ReconcileRules();
                 _monitor.AddLog(LogLevel.Info, v ? "已开启游戏联动自动压制后台小核" : "已关闭游戏联动自动压制后台小核");
             });
             autoDemoteToggle.IsEnabled = _topology.ECoreMask != 0;
@@ -1183,13 +1184,48 @@ namespace PCoreBinder
             }
         }
 
+        // 保留行和事件处理器，巡检只改有变化的属性。名称快照也能识别原对象被重命名。
+        private sealed class RuleRow<T> : Border
+        {
+            public string ProcessName;
+            public string DisplayName;
+            public T Item;
+            public CheckBox EnabledBox;
+            public Border Status;
+            public Button BindNow;
+            public Border Category;
+
+            public void Update(T item, bool enabled, string text, string kind)
+            {
+                Item = item;
+                if (EnabledBox.IsChecked != enabled) EnabledBox.IsChecked = enabled;
+                WinUiControls.UpdateBadge(Status, string.IsNullOrEmpty(text) ? "未运行" : text,
+                    kind == "normal" ? "accent" : kind);
+            }
+        }
+
+        private static RuleRow<T> FindRow<T>(StackPanel panel, int index, string processName, string displayName)
+        {
+            if (index >= panel.Children.Count) return null;
+            RuleRow<T> row = panel.Children[index] as RuleRow<T>;
+            if (row != null && row.ProcessName == processName && row.DisplayName == displayName) return row;
+            panel.Children.RemoveAt(index);
+            return null;
+        }
+
+        private static void TrimRows(StackPanel panel, int count)
+        {
+            if (panel.Children.Count > count)
+                panel.Children.RemoveRange(count, panel.Children.Count - count);
+        }
+
         private void RefreshPresetsView()
         {
             if (_presetsPanel == null) return;
-            _presetsPanel.Children.Clear();
-
             if (_config.Presets.Count == 0)
             {
+                if (_presetsPanel.Children.Count == 1 && !(_presetsPanel.Children[0] is RuleRow<PresetItem>)) return;
+                _presetsPanel.Children.Clear();
                 Border emptyBox = new Border();
                 emptyBox.Background = WinUiControls.SubtleItemBg;
                 emptyBox.CornerRadius = new CornerRadius(8);
@@ -1229,10 +1265,20 @@ namespace PCoreBinder
                 return;
             }
 
+            TrimRows(_presetsPanel, _config.Presets.Count);
             for (int i = 0; i < _config.Presets.Count; i++)
             {
                 PresetItem item = _config.Presets[i];
-                _presetsPanel.Children.Add(BuildPresetRow(item));
+                RuleRow<PresetItem> row = FindRow<PresetItem>(_presetsPanel, i, item.ProcessName, item.DisplayName);
+                if (row == null)
+                {
+                    row = BuildPresetRow(item);
+                    _presetsPanel.Children.Insert(i, row);
+                }
+                row.Update(item, item.Enabled, item.RuntimeStatusText, item.RuntimeStatusKind);
+                bool canBind = _topology.AllCoreMask != 0 && item.RuntimeStatusKind != "shield" &&
+                    !_guard.IsProtectedName(item.ProcessName);
+                if (row.BindNow.IsEnabled != canBind) row.BindNow.IsEnabled = canBind;
             }
         }
 
@@ -1244,9 +1290,10 @@ namespace PCoreBinder
             text.TextTrimming = TextTrimming.CharacterEllipsis;
         }
 
-        private Border BuildPresetRow(PresetItem item)
+        private RuleRow<PresetItem> BuildPresetRow(PresetItem item)
         {
-            Border row = new Border();
+            RuleRow<PresetItem> row = new RuleRow<PresetItem>
+                { Item = item, ProcessName = item.ProcessName, DisplayName = item.DisplayName };
             row.Background = WinUiControls.SubtleItemBg;
             row.BorderBrush = WinUiControls.CardBorder;
             row.BorderThickness = new Thickness(1);
@@ -1262,10 +1309,12 @@ namespace PCoreBinder
 
             CheckBox cb = WinUiControls.CreateFluentCheckBox(item.Enabled, delegate(bool v)
             {
-                item.Enabled = v;
+                if (row.Item.Enabled == v) return;
+                row.Item.Enabled = v;
                 SaveConfig();
-                if (!_isDemoMode) _monitor.RunMonitorCycle();
+                if (!_isDemoMode) _monitor.ReconcileRules();
             });
+            row.EnabledBox = cb;
             Grid.SetColumn(cb, 0);
             g.Children.Add(cb);
 
@@ -1292,9 +1341,8 @@ namespace PCoreBinder
             Grid.SetColumn(nameSp, 1);
             g.Children.Add(nameSp);
 
-            Border badge = WinUiControls.CreateBadge(
-                string.IsNullOrEmpty(item.RuntimeStatusText) ? "未运行" : item.RuntimeStatusText,
-                string.IsNullOrEmpty(item.RuntimeStatusKind) ? "idle" : item.RuntimeStatusKind);
+            Border badge = WinUiControls.CreateBadge("未运行", "idle");
+            row.Status = badge;
             badge.Margin = new Thickness(0, 0, 12, 0);
             Grid.SetColumn(badge, 2);
             g.Children.Add(badge);
@@ -1304,22 +1352,21 @@ namespace PCoreBinder
             btns.VerticalAlignment = VerticalAlignment.Center;
 
             Button bindNowBtn = WinUiControls.CreateSubtleButton("立即绑定", null, new Thickness(9, 4, 9, 4));
-            bindNowBtn.IsEnabled = _topology.AllCoreMask != 0 && item.RuntimeStatusKind != "shield" &&
-                !_guard.IsProtectedName(item.ProcessName);
+            row.BindNow = bindNowBtn;
             bindNowBtn.Margin = new Thickness(0, 0, 6, 0);
             bindNowBtn.Click += delegate
             {
                 if (_isDemoMode) return;
-                BindPresetImmediately(item);
+                BindPresetImmediately(row.Item);
             };
             btns.Children.Add(bindNowBtn);
 
             Button delBtn = WinUiControls.CreateSubtleButton("移除", null, new Thickness(9, 4, 9, 4));
             delBtn.Click += delegate
             {
-                _config.Presets.Remove(item);
+                _config.Presets.Remove(row.Item);
                 SaveConfig();
-                if (!_isDemoMode) _monitor.RunMonitorCycle();
+                if (!_isDemoMode) _monitor.ReconcileRules();
                 RefreshPresetsView();
                 UpdateStatsAndTray();
             };
@@ -1465,7 +1512,7 @@ namespace PCoreBinder
             bindBtn.Click += delegate
             {
                 if (_isDemoMode) return;
-                _monitor.BindProcessToPCores(info.Pid, info.BaseName, info.InstanceKey);
+                _monitor.BindProcessToPCores(info.Pid, info.ProcessName, info.InstanceKey);
                 RefreshRunningProcessesList();
             };
             btns.Children.Add(bindBtn);
@@ -1476,7 +1523,7 @@ namespace PCoreBinder
             allBtn.Click += delegate
             {
                 if (_isDemoMode) return;
-                _monitor.RestoreProcessToAllCores(info.Pid, info.BaseName, info.InstanceKey);
+                _monitor.RestoreProcessToAllCores(info.Pid, info.ProcessName, info.InstanceKey);
                 RefreshRunningProcessesList();
             };
             btns.Children.Add(allBtn);
@@ -1501,18 +1548,30 @@ namespace PCoreBinder
         private void RefreshBackgroundRulesView()
         {
             if (_bgRulesPanel == null) return;
-            _bgRulesPanel.Children.Clear();
+            TrimRows(_bgRulesPanel, _config.BackgroundRules.Count);
 
             for (int i = 0; i < _config.BackgroundRules.Count; i++)
             {
                 BackgroundRuleItem rule = _config.BackgroundRules[i];
-                _bgRulesPanel.Children.Add(BuildBackgroundRuleRow(rule));
+                RuleRow<BackgroundRuleItem> row = FindRow<BackgroundRuleItem>(_bgRulesPanel, i, rule.ProcessName, rule.DisplayName);
+                if (row == null)
+                {
+                    row = BuildBackgroundRuleRow(rule);
+                    _bgRulesPanel.Children.Insert(i, row);
+                }
+                row.Update(rule, rule.Enabled, rule.RuntimeStatusText, rule.RuntimeStatusKind);
+                if (!object.Equals(row.Category.ToolTip, rule.Category))
+                {
+                    row.Category.ToolTip = rule.Category;
+                    WinUiControls.UpdateBadge(row.Category, string.IsNullOrEmpty(rule.Category) ? "自定义" : rule.Category, "neutral");
+                }
             }
         }
 
-        private Border BuildBackgroundRuleRow(BackgroundRuleItem rule)
+        private RuleRow<BackgroundRuleItem> BuildBackgroundRuleRow(BackgroundRuleItem rule)
         {
-            Border row = new Border();
+            RuleRow<BackgroundRuleItem> row = new RuleRow<BackgroundRuleItem>
+                { Item = rule, ProcessName = rule.ProcessName, DisplayName = rule.DisplayName };
             row.Background = WinUiControls.SubtleItemBg;
             row.BorderBrush = WinUiControls.CardBorder;
             row.BorderThickness = new Thickness(1);
@@ -1529,10 +1588,12 @@ namespace PCoreBinder
 
             CheckBox cb = WinUiControls.CreateFluentCheckBox(rule.Enabled, delegate(bool v)
             {
-                rule.Enabled = v;
+                if (row.Item.Enabled == v) return;
+                row.Item.Enabled = v;
                 SaveConfig();
-                if (!_isDemoMode && !v) _monitor.RunMonitorCycle();
+                if (!_isDemoMode) _monitor.ReconcileRules();
             });
+            row.EnabledBox = cb;
             Grid.SetColumn(cb, 0);
             g.Children.Add(cb);
 
@@ -1558,15 +1619,15 @@ namespace PCoreBinder
             g.Children.Add(nameSp);
 
             Border catBadge = WinUiControls.CreateBadge(string.IsNullOrEmpty(rule.Category) ? "自定义" : rule.Category, "neutral");
+            row.Category = catBadge;
             catBadge.Margin = new Thickness(0, 0, 10, 0);
             catBadge.MaxWidth = 110;
             catBadge.ToolTip = rule.Category;
             Grid.SetColumn(catBadge, 2);
             g.Children.Add(catBadge);
 
-            string stKind = string.IsNullOrEmpty(rule.RuntimeStatusKind) ? "idle" : rule.RuntimeStatusKind;
-            if (stKind == "normal") stKind = "accent";
-            Border stBadge = WinUiControls.CreateBadge(string.IsNullOrEmpty(rule.RuntimeStatusText) ? "未运行" : rule.RuntimeStatusText, stKind);
+            Border stBadge = WinUiControls.CreateBadge("未运行", "idle");
+            row.Status = stBadge;
             stBadge.Margin = new Thickness(0, 0, 10, 0);
             stBadge.MinWidth = 76;
             Grid.SetColumn(stBadge, 3);
@@ -1576,9 +1637,9 @@ namespace PCoreBinder
             delBtn.VerticalAlignment = VerticalAlignment.Center;
             delBtn.Click += delegate
             {
-                _config.BackgroundRules.Remove(rule);
+                _config.BackgroundRules.Remove(row.Item);
                 SaveConfig();
-                if (!_isDemoMode) _monitor.RunMonitorCycle();
+                if (!_isDemoMode) _monitor.ReconcileRules();
                 RefreshBackgroundRulesView();
             };
             Grid.SetColumn(delBtn, 4);
@@ -1729,10 +1790,12 @@ namespace PCoreBinder
         {
             if (!ValidateProcessInput(owner ?? this, exeName)) return false;
             string norm = AntiCheatGuard.NormalizeProcessName(exeName);
+            // 基名本身可能以 .exe 结尾，规范化后只补回最外层扩展名。
+            string fileName = norm + ".exe";
 
-            if (_guard.IsProtectedName(norm))
+            if (_guard.IsProtectedName(fileName))
             {
-                _monitor.AddLog(LogLevel.Shield, string.Format("禁止添加受保护的系统/反作弊进程：{0}", AntiCheatGuard.EnsureExeSuffix(norm)));
+                _monitor.AddLog(LogLevel.Shield, string.Format("禁止添加受保护的系统/反作弊进程：{0}", fileName));
                 MessageBox.Show(owner ?? this, "该进程属于反作弊组件或 Windows 系统核心进程，出于安全考虑已禁止加入绑定预设。", "安全拦截", MessageBoxButton.OK, MessageBoxImage.Warning);
                 return false;
             }
@@ -1743,20 +1806,20 @@ namespace PCoreBinder
                 {
                     _config.Presets[i].Enabled = true;
                     SaveConfig();
-                    if (!_isDemoMode) _monitor.RunMonitorCycle();
+                    if (!_isDemoMode) _monitor.ReconcileRules();
                     RefreshPresetsView();
                     return true;
                 }
             }
 
             PresetItem item = new PresetItem();
-            item.ProcessName = AntiCheatGuard.EnsureExeSuffix(norm);
+            item.ProcessName = fileName;
             item.DisplayName = string.IsNullOrEmpty(displayName) ? norm : displayName;
             item.Enabled = true;
             _config.Presets.Add(item);
             SaveConfig();
             _monitor.AddLog(LogLevel.Info, string.Format("已添加游戏预设：{0} ({1})", item.DisplayName, item.ProcessName));
-            if (!_isDemoMode) _monitor.RunMonitorCycle();
+            if (!_isDemoMode) _monitor.ReconcileRules();
             RefreshPresetsView();
             UpdateStatsAndTray();
             return true;
@@ -1765,7 +1828,7 @@ namespace PCoreBinder
         private void BindPresetImmediately(PresetItem item)
         {
             string baseName = AntiCheatGuard.NormalizeProcessName(item.ProcessName);
-            if (string.IsNullOrWhiteSpace(baseName) || _guard.IsProtectedName(baseName)) return;
+            if (string.IsNullOrWhiteSpace(baseName) || _guard.IsProtectedName(item.ProcessName)) return;
             Process[] procs = null;
             try
             {
@@ -1777,7 +1840,7 @@ namespace PCoreBinder
                 }
                 for (int i = 0; i < procs.Length; i++)
                 {
-                    if (procs[i] != null) _monitor.BindProcessToPCores(procs[i].Id, baseName);
+                    if (procs[i] != null) _monitor.BindProcessToPCores(procs[i].Id, item.ProcessName);
                 }
             }
             catch (InvalidOperationException ex)
@@ -1799,10 +1862,11 @@ namespace PCoreBinder
         {
             if (_bgAddNameBox == null || !ValidateProcessInput(this, _bgAddNameBox.Text)) return;
             string norm = AntiCheatGuard.NormalizeProcessName(_bgAddNameBox.Text);
+            string fileName = norm + ".exe";
 
-            if (_guard.IsProtectedName(norm))
+            if (_guard.IsProtectedName(fileName))
             {
-                _monitor.AddLog(LogLevel.Shield, string.Format("禁止压制受保护的系统/反作弊进程：{0}", AntiCheatGuard.EnsureExeSuffix(norm)));
+                _monitor.AddLog(LogLevel.Shield, string.Format("禁止压制受保护的系统/反作弊进程：{0}", fileName));
                 MessageBox.Show(this, "该进程为系统关键链路或反作弊组件，压入小核可能导致卡顿爆音或异常，已自动拦截。", "安全豁免", MessageBoxButton.OK, MessageBoxImage.Warning);
                 return;
             }
@@ -1817,13 +1881,14 @@ namespace PCoreBinder
             }
 
             BackgroundRuleItem rule = new BackgroundRuleItem();
-            rule.ProcessName = AntiCheatGuard.EnsureExeSuffix(norm);
+            rule.ProcessName = fileName;
             rule.DisplayName = norm;
             rule.Category = "自定义";
             rule.Enabled = true;
             _config.BackgroundRules.Add(rule);
             _bgAddNameBox.Text = string.Empty;
             SaveConfig();
+            if (!_isDemoMode) _monitor.ReconcileRules();
             RefreshBackgroundRulesView();
             _monitor.AddLog(LogLevel.Info, string.Format("已新增后台压小核规则：{0}", rule.ProcessName));
         }
@@ -1906,7 +1971,16 @@ namespace PCoreBinder
         private void SaveConfig()
         {
             if (_monitorSummary != null) _monitorSummary.Text = MonitorSummaryText();
-            if (!_isDemoMode && !string.IsNullOrEmpty(_configPath) && !_config.Save(_configPath))
+            if (_isDemoMode || string.IsNullOrEmpty(_configPath)) return;
+            if (_config.LoadFailed)
+            {
+                // 启动时已记录日志。首次编辑再提示一次，避免每次勾选都弹窗。
+                if (_loadFailureShown) return;
+                _loadFailureShown = true;
+                MessageBox.Show(this, _config.LoadWarning, "本次更改仅在当前会话生效", MessageBoxButton.OK, MessageBoxImage.Warning);
+                return;
+            }
+            if (!_config.Save(_configPath))
             {
                 const string message = "无法保存 config.json，请检查程序目录的写入权限。本次更改仍在当前会话中生效。";
                 _monitor.AddLog(LogLevel.Warning, message);

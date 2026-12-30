@@ -74,6 +74,7 @@ namespace PCoreBinder
             string cfgPath = AppConfig.DefaultConfigPath;
             AppConfig config = AppConfig.Load(cfgPath);
             ProcessMonitorService monitor = new ProcessMonitorService(topology, guard, config);
+            if (config.LoadFailed) monitor.AddLog(LogLevel.Warning, config.LoadWarning);
             Application app = new Application();
             app.ShutdownMode = ShutdownMode.OnExplicitShutdown;
 
@@ -272,6 +273,17 @@ namespace PCoreBinder
                 try
                 {
                     if (!CheckSelfMask(guard, selfPid, "Bind P-Core", topo.PCoreMask, log)) failures++;
+                    if (topo.ECoreMask != 0)
+                    {
+                        softAttempted = true;
+                        ApplyResult conflict = guard.TryApplyToSelfForTest(topo.ECoreMask, topo.ECoreCpuSetIds, true);
+                        ApplyResult unchanged = guard.InspectSelfForTest(true);
+                        Check(conflict.Status == ApplyStatus.Failed && conflict.Message.Contains("冲突") &&
+                            unchanged.Status == ApplyStatus.Success && unchanged.PreviousMask == topo.PCoreMask &&
+                            AntiCheatGuard.SameCpuSets(unchanged.PreviousCpuSetIds, before.PreviousCpuSetIds),
+                            "CPU Sets 无交集时应拒绝写入并保留原掩码及集合");
+                        log("[PASS] CPU Sets Conflict: 硬掩码与目标无交集，已警告，回读两种设置均未改动");
+                    }
                     if (topo.ECoreMask != 0 && !CheckSelfMask(guard, selfPid, "Demote E-Core", topo.ECoreMask, log)) failures++;
                     if (!CheckSelfMask(guard, selfPid, "Restore All Cores", topo.AllCoreMask, log)) failures++;
 
@@ -336,11 +348,16 @@ namespace PCoreBinder
                         log("[FAIL] Config Recovery: 配置缺省值或空项处理错误");
                         failures++;
                     }
+                    TestConfigProtection(tmpCfg, log);
                 }
                 finally
                 {
                     if (File.Exists(tmpCfg)) File.Delete(tmpCfg);
+                    if (File.Exists(tmpCfg + ".bak")) File.Delete(tmpCfg + ".bak");
                 }
+                TestCircuit(selfPid, before.InstanceKey, log);
+                TestMonitor(log);
+                TestBadge(log);
             }
             catch (Exception ex)
             {
@@ -352,6 +369,220 @@ namespace PCoreBinder
             log(summary);
             File.WriteAllLines(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "selftest_result.txt"), lines.ToArray());
             return failures == 0 ? 0 : 1;
+        }
+
+        private static void Check(bool condition, string message)
+        {
+            if (!condition) throw new InvalidOperationException(message);
+        }
+
+        private static void TestConfigProtection(string path, Action<string> log)
+        {
+            const string broken = "{\"Presets\":[{\"ProcessName\":\"broken.exe\"}";
+            File.WriteAllText(path, broken);
+            AppConfig cfg = AppConfig.Load(path);
+            Check(cfg.LoadFailed && !string.IsNullOrEmpty(cfg.LoadWarning) && !cfg.Save(path) &&
+                File.ReadAllText(path) == broken && File.ReadAllText(path + ".bak") == broken, "损坏配置备份失败");
+            log("[PASS] Config Backup: 损坏文件原样备份，加载失败会话禁止覆盖");
+            File.Delete(path + ".bak");
+            const string valid = "{\"Presets\":[{\"ProcessName\":\"dual.exe.exe\"}]}";
+            File.WriteAllText(path, valid);
+            using (FileStream locked = File.Open(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+            {
+                cfg = AppConfig.Load(path);
+                Check(cfg.LoadFailed && !cfg.Save(path), "锁定配置时应禁止保存");
+            }
+            Check(!cfg.Save(path) && File.ReadAllText(path) == valid && AppConfig.Load(path).Presets.Count == 1,
+                "锁解除后默认配置不能覆盖原配置");
+            log("[PASS] Config Lock: 独占锁期间及解锁后原预设均保留，重新加载成功");
+        }
+
+        private static void TestCircuit(int pid, string key, Action<string> log)
+        {
+            AntiCheatGuard probe = new AntiCheatGuard();
+            HashSet<int> live = new HashSet<int> { pid };
+            ApplyResult denied = probe.Win32Failure(new ApplyResult { InstanceKey = key }, pid, "模拟访问", 5, false);
+            probe.PruneExitedPids(live);
+            Check(denied.Status == ApplyStatus.AccessDeniedNow &&
+                probe.InspectSelfForTest(false).Status == ApplyStatus.CircuitBroken, "相同创建时间必须保持熔断");
+            probe.Win32Failure(new ApplyResult { InstanceKey = probe.BuildInstanceKey(pid, 1) }, pid, "模拟旧实例", 5, false);
+            probe.PruneExitedPids(live);
+            Check(probe.CircuitBrokenCount == 0, "同 PID 不同创建时间应解除旧熔断");
+            probe.Win32Failure(new ApplyResult(), pid, "模拟时间未知", 5, true);
+            probe.PruneExitedPids(live);
+            Check(probe.CircuitBrokenCount == 1, "时间未知必须保留熔断");
+            probe.Win32Failure(new ApplyResult(), 0x7ffffffe, "模拟退出", 5, true);
+            probe.PruneExitedPids(live);
+            Check(probe.CircuitBrokenCount == 1, "已消失 PID 未清理");
+            log("[PASS] Circuit Breaker: 错误 5 熔断，同实例及未知时间隔离，复用与退出释放");
+        }
+
+        // 除显式的自身测试外，所有绑定回归只操作下列内存快照。
+        private sealed class ProbeGuard : AntiCheatGuard
+        {
+            internal readonly ulong[] Masks = { 0, 7, 7 };
+            internal readonly uint[][] Sets = { null, new uint[0], new uint[0] };
+            internal readonly int[] Reads = new int[3], Writes = new int[3];
+            internal long Created = 1;
+            internal string LastName;
+
+            internal override ApplyResult Inspect(int pid, string name, bool readCpuSets)
+            {
+                LastName = name;
+                Reads[pid]++;
+                return new ApplyResult { InstanceKey = BuildInstanceKey(pid, Created), PreviousMask = Masks[pid],
+                    PreviousCpuSetIds = readCpuSets ? Sets[pid] : null, Status = ApplyStatus.Success };
+            }
+
+            public override ApplyResult TryApplyAffinity(int pid, string name, ulong target, uint[] ids,
+                bool soft, bool skipForeground, string expectedKey)
+            {
+                ApplyResult result = Inspect(pid, name, soft);
+                Check(expectedKey == result.InstanceKey, "不能向其他实例写入");
+                if (soft ? SameCpuSets(Sets[pid], ids) : Masks[pid] == target)
+                    result.Status = ApplyStatus.AlreadyBound;
+                else
+                {
+                    Writes[pid]++;
+                    if (soft) Sets[pid] = ids;
+                    else Masks[pid] = target;
+                }
+                result.AppliedMask = target;
+                return result;
+            }
+
+            internal override ApplyResult RestoreCpuSets(int pid, string name, ulong mask, uint[] ids, string key)
+            {
+                return TryApplyAffinity(pid, name, mask, ids, true, false, key);
+            }
+        }
+
+        private static void TestMonitor(Action<string> log)
+        {
+            CpuTopologyService topology = new CpuTopologyService(new List<CoreInfo> {
+                new CoreInfo { LogicalIndex = 0, CoreIndex = 0, CpuSetId = 10, EfficiencyClass = 1 },
+                new CoreInfo { LogicalIndex = 1, CoreIndex = 0, CpuSetId = 11, EfficiencyClass = 1 },
+                new CoreInfo { LogicalIndex = 2, CoreIndex = 1, CpuSetId = 12, EfficiencyClass = 0 }
+            });
+            uint[] p = topology.PCoreCpuSetIds, primary = topology.PCorePrimaryCpuSetIds, e = topology.ECoreCpuSetIds;
+            Check(ProcessMonitorService.ClassifyCpuSets(new uint[] { 11, 10 }, p, primary, e) == AffinityKind.PCoreOnly &&
+                ProcessMonitorService.ClassifyCpuSets(primary, p, primary, e) == AffinityKind.PCorePrimary &&
+                ProcessMonitorService.ClassifyCpuSets(e, p, primary, e) == AffinityKind.ECoreOnly &&
+                ProcessMonitorService.ClassifyCpuSets(new uint[0], p, primary, e) == AffinityKind.Unknown,
+                "CPU Sets 分类不正确");
+            log("[PASS] CPU Sets Classification: 全大核、物理主线程、小核与空集合独立识别");
+
+            const string game = "dual.exe.exe", bg = "helper.exe";
+            AppConfig cfg = new AppConfig { BindDelaySeconds = 0, AutoMonitorEnabled = false };
+            PresetItem preset = new PresetItem { ProcessName = game };
+            BackgroundRuleItem rule = new BackgroundRuleItem { ProcessName = bg };
+            cfg.Presets.Add(preset);
+            cfg.BackgroundRules.Add(rule);
+            ProcessMonitorService.ProcessIndex index = new ProcessMonitorService.ProcessIndex { ForegroundPid = 3 };
+            index.Live.UnionWith(new int[] { 1, 2 });
+            index.ByName["dual.exe"] = new List<int> { 1 };
+            index.ByName["helper"] = new List<int> { 2 };
+            ProbeGuard guard = new ProbeGuard();
+            ProcessMonitorService monitor = new ProcessMonitorService(topology, guard, cfg);
+            monitor.RunMonitorCycle(index);
+            cfg.AutoMonitorEnabled = true;
+            preset.Enabled = false;
+            monitor.RunMonitorCycle(index);
+            Check(preset.RuntimePid == 1 && rule.RuntimeCount == 1 && guard.Reads[1] + guard.Reads[2] == 0,
+                "停用的目标不应请求句柄");
+            preset.Enabled = true;
+            monitor.RunMonitorCycle(index);
+            Check(guard.LastName == game && AntiCheatGuard.EnsureExeSuffix(game) == game &&
+                AntiCheatGuard.NormalizeProcessName(game) == "dual.exe", "文件名被重复截断");
+            log("[PASS] Executable Name: dual.exe.exe 从匹配到守卫保留完整文件名");
+            cfg.AutoDemoteBgOnGame = true;
+            rule.Enabled = false;
+            monitor.RunMonitorCycle(index);
+            Check(guard.Reads[2] == 0, "后台联动关闭或规则未启用时不应读取目标");
+            log("[PASS] Passive Scan: 暂停、停用预设、未联动与禁用规则均只统计存在状态");
+
+            guard.Masks[1] = 7;
+            monitor.RunMonitorCycle(index);
+            monitor.RunMonitorCycle(index);
+            Check(guard.Writes[1] == 1 && guard.Masks[1] == 7 && preset.RuntimeStatusKind != "pcore", "巡检覆盖了外部调整");
+            monitor.BindProcessToPCores(1, game);
+            Check(guard.Writes[1] == 2 && guard.Masks[1] == 3, "手动重绑未生效");
+            cfg.PrimaryThreadsOnly = true;
+            monitor.RunMonitorCycle(index);
+            Check(guard.Masks[1] == 1, "主线程策略切换未生效");
+            cfg.UseSoftCpuSets = true;
+            monitor.RunMonitorCycle(index);
+            Check(guard.Masks[1] == 7 && AntiCheatGuard.SameCpuSets(guard.Sets[1], primary), "切换软引导未恢复旧掩码");
+            guard.Sets[1] = new uint[0];
+            monitor.RunMonitorCycle(index);
+            Check(guard.Sets[1].Length == 0, "软引导重复覆写");
+            guard.Created++;
+            monitor.RunMonitorCycle(index);
+            Check(AntiCheatGuard.SameCpuSets(guard.Sets[1], primary), "新实例未自动绑定");
+            log("[PASS] Bind Once: 不覆写外部调整，手动重绑、两项策略变更及新实例均生效");
+
+            guard = new ProbeGuard();
+            monitor = new ProcessMonitorService(topology, guard, cfg);
+            guard.Masks[1] = 4;
+            guard.Sets[1] = primary;
+            monitor.RunMonitorCycle(index);
+            Check(guard.Writes[1] == 0 && preset.RuntimeStatusKind == "error" && monitor.Logs.Count > 0 &&
+                monitor.Logs[0].Level == LogLevel.Warning, "已有相同 CPU Sets 时硬掩码冲突未报告");
+            log("[PASS] Monitor Conflict: 已有同一集合仍正确报告硬掩码冲突");
+
+            cfg.UseSoftCpuSets = cfg.PrimaryThreadsOnly = false;
+            rule.Enabled = true;
+            guard = new ProbeGuard();
+            monitor = new ProcessMonitorService(topology, guard, cfg);
+            guard.Masks[2] = 3;
+            Check(monitor.BindProcessToPCores(2, bg).Status == ApplyStatus.AlreadyBound, "应已处于大核");
+            monitor.RunMonitorCycle(index);
+            Check(guard.Writes[2] == 0 && guard.Masks[2] == 3, "后台大核覆盖丢失");
+            guard = new ProbeGuard();
+            monitor = new ProcessMonitorService(topology, guard, cfg);
+            Check(monitor.RestoreProcessToAllCores(2, bg).Status == ApplyStatus.AlreadyBound, "应已处于全核");
+            monitor.RunMonitorCycle(index);
+            Check(guard.Writes[2] == 0 && guard.Masks[2] == 7, "全核覆盖丢失");
+            log("[PASS] Manual Override: 无跟踪记录且 AlreadyBound 时保留手动大核及全核");
+            cfg.Presets.Add(new PresetItem { ProcessName = bg });
+            monitor.RunMonitorCycle(index);
+            Check(guard.Masks[2] == 3, "后台豁免错误延续到预设游戏");
+            monitor.RestoreProcessToAllCores(2, bg);
+            monitor.RunMonitorCycle(index);
+            Check(guard.Masks[2] == 7, "游戏手动还原后重复绑定");
+            log("[PASS] Restore Roles: 后台还原不影响转为游戏，游戏还原本次生效");
+
+            cfg.Presets.RemoveAt(1);
+            guard = new ProbeGuard();
+            monitor = new ProcessMonitorService(topology, guard, cfg);
+            guard.Masks[1] = 3;
+            monitor.RunMonitorCycle(index);
+            guard.Masks[1] = 7;
+            monitor.RunMonitorCycle(index);
+            Check(guard.Writes[1] == 0 && guard.Masks[1] == 7 && guard.Masks[2] == 4, "已命中策略的预设被重复绑定");
+            Check(monitor.RestoreDemotedBackground() == 1 && guard.Masks[2] == 7, "后台快照未还原");
+            cfg.Presets.Add(new PresetItem { ProcessName = bg });
+            monitor.RunMonitorCycle(index);
+            Check(guard.Masks[2] == 3, "后台快照豁免影响新游戏预设");
+            log("[PASS] Existing Target: 首轮已命中时不重复绑定，后台快照还原后可转游戏");
+            cfg.AutoMonitorEnabled = false;
+            int calls = guard.Reads[1] + guard.Reads[2];
+            monitor.RunMonitorCycle(index);
+            Check(guard.Reads[1] + guard.Reads[2] == calls && guard.Masks[2] == 3, "暂停时巡检访问了已托管目标");
+            monitor.RunMonitorCycle(index, true);
+            Check(guard.Masks[2] == 7 && monitor.ActiveBoundGameCount == 0, "主动停用未还原已托管目标");
+            log("[PASS] Pause and Release: 暂停巡检零访问，主动停用按快照收尾");
+        }
+
+        private static void TestBadge(Action<string> log)
+        {
+            System.Windows.Controls.Border badge = WinUiControls.CreateBadge("未运行", "idle");
+            System.Windows.Controls.TextBlock label = (System.Windows.Controls.TextBlock)badge.Child;
+            System.Windows.Media.Brush previous = badge.Background;
+            WinUiControls.UpdateBadge(badge, "运行中", "pcore");
+            Check(badge.Child == label && label.Text == "运行中" && badge.Background != previous,
+                "状态徽章未原地更新");
+            log("[PASS] Badge Update: 状态文字与配色原地更新，子控件引用不变");
         }
     }
 }

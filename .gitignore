@@ -1,8 +1,11 @@
 # 本地设置、自检与诊断
 config.json
 config.json.bak
+config.json.bak.*
 selftest_result.txt
 screenshot_error.txt
+/verify_tmp/
+/publish-github.ps1
 *.tmp*
 *.log
 

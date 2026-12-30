@@ -56,6 +56,13 @@ namespace PCoreBinder
             DetectTopology();
         }
 
+        // 用确定的混合拓扑验证主线程策略，不依赖本机 BIOS 是否开启超线程。
+        internal CpuTopologyService(List<CoreInfo> cores)
+        {
+            Cores = cores;
+            ClassifyCores();
+        }
+
         private string ReadCpuNameFromRegistry()
         {
             try

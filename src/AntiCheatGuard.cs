@@ -110,20 +110,85 @@ namespace PCoreBinder
             return pid.ToString() + "_" + creationTime.ToString();
         }
 
-        // 只有完整进程快照中已消失的 PID 才解除隔离。配置变更、查询失败都不是退出证据。
+        // 用系统快照判断复用，绝不为探测创建时间而重新打开被拒绝的进程。
         internal void PruneExitedPids(HashSet<int> livePids)
         {
             if (livePids == null || !livePids.Contains(_selfPid)) return;
             lock (_lockObj)
             {
+                if (_circuitBroken.Count == 0) return;
+                HashSet<int> known = new HashSet<int>();
                 foreach (int pid in new List<int>(_circuitBroken.Keys))
                 {
                     if (!livePids.Contains(pid)) _circuitBroken.Remove(pid);
+                    else if (_circuitBroken[pid] != BuildInstanceKey(pid, 0)) known.Add(pid);
+                }
+                if (known.Count == 0) return;
+                Dictionary<int, long> observed = ReadCreationTimes(known);
+                if (observed == null) return;
+                foreach (KeyValuePair<int, long> entry in observed)
+                {
+                    if (_circuitBroken[entry.Key] != BuildInstanceKey(entry.Key, entry.Value))
+                        _circuitBroken.Remove(entry.Key);
                 }
             }
         }
 
-        internal ApplyResult Inspect(int pid, string name, bool readCpuSets)
+        private Dictionary<int, long> ReadCreationTimes(HashSet<int> wanted)
+        {
+            // x64 SYSTEM_PROCESS_INFORMATION 前缀，布局同 .NET Framework 的 ProcessManager。
+            // CreateTime 属于保留区。每次与本进程的 FILETIME 核对，布局或数据不符则保持熔断。
+            const int creationOffset = 32, pidOffset = 80, prefixSize = 88;
+            const int systemProcessInformation = 5, lengthMismatch = unchecked((int)0xC0000004);
+            if (IntPtr.Size != 8) return null;
+            IntPtr buffer = IntPtr.Zero;
+            try
+            {
+                NativeMethods.FILETIME self, exit, kernel, user;
+                if (!NativeMethods.GetProcessTimes(new IntPtr(-1), out self, out exit, out kernel, out user) ||
+                    self.ToInt64() <= 0) return null;
+                int length;
+                NativeMethods.NtQuerySystemInformation(systemProcessInformation, IntPtr.Zero, 0, out length);
+                for (int attempt = 0; attempt < 3 && length > 0 && length <= 64 * 1024 * 1024; attempt++)
+                {
+                    int capacity = length + 65536;
+                    buffer = Marshal.AllocHGlobal(capacity);
+                    int status = NativeMethods.NtQuerySystemInformation(systemProcessInformation, buffer, capacity, out length);
+                    if (status == lengthMismatch)
+                    {
+                        Marshal.FreeHGlobal(buffer);
+                        buffer = IntPtr.Zero;
+                        continue;
+                    }
+                    if (status != 0 || length > capacity) return null;
+                    bool verified = false;
+                    Dictionary<int, long> times = new Dictionary<int, long>();
+                    for (int offset = 0; offset <= length - prefixSize; )
+                    {
+                        int next = Marshal.ReadInt32(buffer, offset);
+                        long pid = Marshal.ReadInt64(buffer, offset + pidOffset);
+                        long created = Marshal.ReadInt64(buffer, offset + creationOffset);
+                        if (pid == _selfPid) verified = created == self.ToInt64();
+                        if (pid > 0 && pid <= int.MaxValue && wanted.Contains((int)pid) && created > 0)
+                            times.Add((int)pid, created);
+                        if (next == 0) return verified ? times : null;
+                        if (next < prefixSize || next > length - offset || next % 8 != 0) return null;
+                        offset += next;
+                    }
+                    return null;
+                }
+            }
+            catch (EntryPointNotFoundException) { }
+            catch (DllNotFoundException) { }
+            catch (ArgumentException) { }
+            finally
+            {
+                if (buffer != IntPtr.Zero) Marshal.FreeHGlobal(buffer);
+            }
+            return null;
+        }
+
+        internal virtual ApplyResult Inspect(int pid, string name, bool readCpuSets)
         {
             return Access(pid, name, null, null, null, readCpuSets, false, false);
         }
@@ -138,10 +203,22 @@ namespace PCoreBinder
             return Access(_selfPid, "selftest", null, targetMask, cpuSetIds, soft, false, true);
         }
 
-        public ApplyResult TryApplyAffinity(int pid, string processName, ulong targetMask,
+        public virtual ApplyResult TryApplyAffinity(int pid, string processName, ulong targetMask,
             uint[] cpuSetIds, bool useSoftCpuSets, bool skipForeground, string expectedKey = null)
         {
             return Access(pid, processName, expectedKey, targetMask, cpuSetIds, useSoftCpuSets, skipForeground, false);
+        }
+
+        internal virtual ApplyResult RestoreCpuSets(int pid, string processName, ulong originalMask,
+            uint[] ids, string expectedKey)
+        {
+            // 原样还原时 originalMask 为快照时的硬掩码，不能用它推断原 CPU Set 的范围。
+            return Access(pid, processName, expectedKey, originalMask, ids, true, false, false, true);
+        }
+
+        internal static bool ConflictsWithHardMask(ulong hardMask, ulong targetMask)
+        {
+            return (hardMask & targetMask) == 0;
         }
 
         internal static bool SameCpuSets(uint[] a, uint[] b)
@@ -166,14 +243,14 @@ namespace PCoreBinder
             return result;
         }
 
-        private ApplyResult Win32Failure(ApplyResult result, int pid, string operation, int error, bool opening)
+        internal ApplyResult Win32Failure(ApplyResult result, int pid, string operation, int error, bool opening)
         {
             result.Win32Error = error;
             if (error == NativeMethods.ERROR_ACCESS_DENIED)
             {
                 // 初次打开或读取时间即遭拒绝时，无法获取创建时间。保守锁定该 PID，绝不使用 0 时间写入。
                 if (result.InstanceKey == null) result.InstanceKey = BuildInstanceKey(pid, 0);
-                _circuitBroken[pid] = result.InstanceKey;
+                lock (_lockObj) _circuitBroken[pid] = result.InstanceKey;
                 return Stop(result, ApplyStatus.AccessDeniedNow,
                     string.Format("PID {0} {1}被拒绝（错误码 5），已熔断，不再重试", pid, operation));
             }
@@ -208,10 +285,10 @@ namespace PCoreBinder
                 uint capacity = (uint)path.Capacity;
                 if (!NativeMethods.QueryFullProcessImageName(handle, 0, path, ref capacity))
                     return Win32Failure(result, pid, "核对映像名", Marshal.GetLastWin32Error(), false);
-                string actual = Path.GetFileNameWithoutExtension(path.ToString());
+                string actual = Path.GetFileName(path.ToString());
                 if (IsProtectedName(actual))
                     return Stop(result, ApplyStatus.BlockedBlacklist, "系统或反作弊组件，已跳过");
-                if (!string.Equals(actual, NormalizeProcessName(name), StringComparison.OrdinalIgnoreCase))
+                if (!string.Equals(actual, EnsureExeSuffix(name), StringComparison.OrdinalIgnoreCase))
                     return Stop(result, ApplyStatus.ProcessExited, "进程映像名已变化，已跳过");
             }
 
@@ -241,7 +318,7 @@ namespace PCoreBinder
 
         // 读、写、还原和熔断共享同一临界区。写入前用同一写句柄重新核验身份并保存真实原值。
         private ApplyResult Access(int pid, string name, string expectedKey, ulong? target,
-            uint[] ids, bool soft, bool skipForeground, bool selfTest)
+            uint[] ids, bool soft, bool skipForeground, bool selfTest, bool restoringCpuSets = false)
         {
             ApplyResult result = new ApplyResult { AppliedMask = target.GetValueOrDefault(), InstanceKey = expectedKey };
             if (!selfTest && (pid <= 4 || pid == _selfPid || _session <= 0 || IsProtectedName(name)))
@@ -293,6 +370,9 @@ namespace PCoreBinder
                     if (!target.HasValue || result.Status != ApplyStatus.Success) return result;
                     if ((target.Value & result.SystemMask) != target.Value)
                         return Stop(result, ApplyStatus.Failed, "目标核心超出系统可用范围，未修改进程");
+                    if (soft && !restoringCpuSets && ids.Length > 0 &&
+                        ConflictsWithHardMask(result.PreviousMask, target.Value))
+                        return Stop(result, ApplyStatus.Failed, "CPU Sets 与硬亲和性掩码冲突，无交集，未修改进程");
                     if (soft ? SameCpuSets(result.PreviousCpuSetIds, ids) : result.PreviousMask == target.Value)
                         return Stop(result, ApplyStatus.AlreadyBound, "当前已处于目标核心配置");
 

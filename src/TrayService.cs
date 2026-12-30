@@ -147,6 +147,8 @@ namespace PCoreBinder
             if (_notifyIcon != null)
             {
                 ContextMenuStrip menu = _notifyIcon.ContextMenuStrip;
+                // 即使菜单刚被隐藏也要结束 WinForms 菜单模式，再停止 WPF 消息循环。
+                if (menu != null) menu.Close();
                 _notifyIcon.Visible = false;
                 _notifyIcon.ContextMenuStrip = null;
                 _notifyIcon.Dispose();

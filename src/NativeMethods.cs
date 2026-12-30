@@ -60,6 +60,10 @@ namespace PCoreBinder
 
         public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
 
+        [DllImport("ntdll.dll")]
+        internal static extern int NtQuerySystemInformation(
+            int informationClass, IntPtr buffer, int capacity, out int length);
+
         [DllImport("kernel32.dll", SetLastError = true)]
         public static extern bool GetSystemCpuSetInformation(
             IntPtr Information,

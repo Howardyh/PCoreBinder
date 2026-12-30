@@ -159,6 +159,26 @@ namespace PCoreBinder
 
         public static Border CreateBadge(string text, string kind)
         {
+            Border badge = new Border();
+            badge.BorderThickness = new Thickness(1);
+            badge.CornerRadius = new CornerRadius(10);
+            badge.Padding = new Thickness(8, 2.5, 8, 2.5);
+            badge.VerticalAlignment = VerticalAlignment.Center;
+
+            TextBlock tb = new TextBlock();
+            tb.FontFamily = MainFont;
+            tb.FontSize = 11;
+            tb.FontWeight = FontWeights.Medium;
+            tb.TextTrimming = TextTrimming.CharacterEllipsis;
+            tb.HorizontalAlignment = HorizontalAlignment.Center;
+            tb.VerticalAlignment = VerticalAlignment.Center;
+            badge.Child = tb;
+            UpdateBadge(badge, text, kind);
+            return badge;
+        }
+
+        internal static void UpdateBadge(Border badge, string text, string kind)
+        {
             Brush fg = NeutralFg;
             Brush bg = NeutralBg;
             Brush bd = NeutralBorder;
@@ -184,25 +204,11 @@ namespace PCoreBinder
                 fg = ErrorFg; bg = ErrorBg; bd = ErrorFg;
             }
 
-            Border badge = new Border();
-            badge.Background = bg;
-            badge.BorderBrush = bd;
-            badge.BorderThickness = new Thickness(1);
-            badge.CornerRadius = new CornerRadius(10);
-            badge.Padding = new Thickness(8, 2.5, 8, 2.5);
-            badge.VerticalAlignment = VerticalAlignment.Center;
-
-            TextBlock tb = new TextBlock();
-            tb.Text = text;
-            tb.FontFamily = MainFont;
-            tb.FontSize = 11;
-            tb.FontWeight = FontWeights.Medium;
-            tb.Foreground = fg;
-            tb.TextTrimming = TextTrimming.CharacterEllipsis;
-            tb.HorizontalAlignment = HorizontalAlignment.Center;
-            tb.VerticalAlignment = VerticalAlignment.Center;
-            badge.Child = tb;
-            return badge;
+            TextBlock tb = (TextBlock)badge.Child;
+            if (tb.Text != text) tb.Text = text;
+            if (tb.Foreground != fg) tb.Foreground = fg;
+            if (badge.Background != bg) badge.Background = bg;
+            if (badge.BorderBrush != bd) badge.BorderBrush = bd;
         }
 
         public static Button CreatePrimaryButton(string text, string iconGlyph, Thickness padding)

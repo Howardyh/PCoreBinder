@@ -100,6 +100,10 @@ namespace PCoreBinder
         [DataMember]
         public List<BackgroundRuleItem> BackgroundRules { get; set; }
 
+        // 仅本次会话有效。加载失败后即便锁已释放，也不允许默认配置覆盖原文件。
+        public bool LoadFailed { get; private set; }
+        public string LoadWarning { get; private set; }
+
         public AppConfig()
         {
             SetDefaults();
@@ -175,21 +179,22 @@ namespace PCoreBinder
 
         public static AppConfig Load(string path)
         {
+            byte[] bytes = null;
             try
             {
-                if (!File.Exists(path))
-                {
-                    return CreateDefault();
-                }
-                byte[] bytes = File.ReadAllBytes(path);
+                // File.Exists 遇到权限错误也会返回 false，只有明确不存在才按首次运行处理。
+                bytes = File.ReadAllBytes(path);
                 DataContractJsonSerializer serializer = new DataContractJsonSerializer(typeof(AppConfig));
                 using (MemoryStream ms = new MemoryStream(bytes))
+                using (System.Xml.XmlDictionaryReader reader = JsonReaderWriterFactory.CreateJsonReader(
+                    ms, System.Xml.XmlDictionaryReaderQuotas.Max))
                 {
-                    AppConfig cfg = serializer.ReadObject(ms) as AppConfig;
-                    if (cfg == null)
-                    {
-                        return CreateDefault();
-                    }
+                    reader.MoveToContent();
+                    if (reader.GetAttribute("type") != "object")
+                        throw new SerializationException("配置根节点必须是 JSON 对象");
+                    AppConfig cfg = serializer.ReadObject(reader) as AppConfig;
+                    if (cfg == null || reader.MoveToContent() != System.Xml.XmlNodeType.None)
+                        throw new SerializationException("配置内容不完整或含有多余数据");
                     if (cfg.Presets == null)
                     {
                         cfg.Presets = new List<PresetItem>();
@@ -222,10 +227,40 @@ namespace PCoreBinder
                     return cfg;
                 }
             }
-            catch
+            catch (FileNotFoundException) { return CreateDefault(); }
+            catch (DirectoryNotFoundException) { return CreateDefault(); }
+            catch (Exception error)
             {
-                return CreateDefault();
+                AppConfig fallback = CreateDefault();
+                fallback.LoadFailed = true;
+                string backup = TryBackup(path, bytes);
+                fallback.LoadWarning = "config.json 加载失败（" + error.Message + "）。" +
+                    (backup == null ? "未能备份，原文件未改动。" : "原文件已备份为 " + Path.GetFileName(backup) + "。") +
+                    "本次使用默认设置并暂停保存，请检查原文件后重启。";
+                return fallback;
             }
+        }
+
+        private static string TryBackup(string path, byte[] bytes)
+        {
+            try
+            {
+                string backup = path + ".bak";
+                if (File.Exists(backup)) backup += "." + DateTime.UtcNow.ToString("yyyyMMddHHmmssfffffff");
+                // 优先保存解析失败的原始字节。读取失败时尝试复制，不覆盖已有备份。
+                if (bytes == null)
+                    File.Copy(path, backup, false);
+                else
+                {
+                    using (FileStream stream = new FileStream(backup, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                    {
+                        stream.Write(bytes, 0, bytes.Length);
+                        stream.Flush(true);
+                    }
+                }
+                return backup;
+            }
+            catch (Exception) { return null; }
         }
 
         internal static bool ValidProcessName(string name)
@@ -237,6 +272,7 @@ namespace PCoreBinder
 
         public bool Save(string path)
         {
+            if (LoadFailed) return false;
             string tmpPath = null;
             try
             {
