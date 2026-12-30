@@ -153,6 +153,8 @@ namespace PCoreBinder
             chrome.ResizeBorderThickness = new Thickness(6);
             chrome.UseAeroCaptionButtons = !_isDemoMode;
             WindowChrome.SetWindowChrome(this, chrome);
+            Loaded += delegate { UpdateCaptionButtonsInset(); };
+            ContentRendered += delegate { UpdateCaptionButtonsInset(); };
             SizeChanged += delegate { UpdateCaptionButtonsInset(); };
         }
 
@@ -198,7 +200,8 @@ namespace PCoreBinder
             {
                 return;
             }
-            double inset = 148.0;
+            double rightInset = 156.0;
+            double topInset = 5.0;
             try
             {
                 WindowInteropHelper helper = new WindowInteropHelper(this);
@@ -214,16 +217,31 @@ namespace PCoreBinder
                     if (hr == 0 && rc.Right > rc.Left)
                     {
                         double pixelWidth = (double)(rc.Right - rc.Left);
+                        double pixelHeight = (double)(rc.Bottom - rc.Top);
                         PresentationSource ps = PresentationSource.FromVisual(this);
                         double scaleX = 1.0;
+                        double scaleY = 1.0;
                         if (ps != null && ps.CompositionTarget != null)
                         {
-                            scaleX = ps.CompositionTarget.TransformFromDevice.M11;
+                            if (ps.CompositionTarget.TransformToDevice.M11 > 0.0)
+                            {
+                                scaleX = ps.CompositionTarget.TransformToDevice.M11;
+                            }
+                            if (ps.CompositionTarget.TransformToDevice.M22 > 0.0)
+                            {
+                                scaleY = ps.CompositionTarget.TransformToDevice.M22;
+                            }
                         }
-                        double dipWidth = pixelWidth * scaleX;
+                        double dipWidth = pixelWidth / scaleX;
                         if (dipWidth >= 80.0 && dipWidth <= 320.0)
                         {
-                            inset = Math.Ceiling(dipWidth) + 10.0;
+                            rightInset = Math.Max(154.0, Math.Ceiling(dipWidth) + 14.0);
+                        }
+                        double dipHeight = pixelHeight / scaleY;
+                        if (dipHeight >= 22.0 && dipHeight <= 42.0)
+                        {
+                            double badgeH = _titleRightPanel.ActualHeight > 0.0 ? _titleRightPanel.ActualHeight : 22.0;
+                            topInset = Math.Max(3.0, Math.Round((dipHeight - badgeH) / 2.0));
                         }
                     }
                 }
@@ -231,7 +249,7 @@ namespace PCoreBinder
             catch
             {
             }
-            _titleRightPanel.Margin = new Thickness(0, 0, inset, 0);
+            _titleRightPanel.Margin = new Thickness(0, topInset, rightInset, 0);
         }
 
         protected override void OnClosing(System.ComponentModel.CancelEventArgs e)
@@ -396,10 +414,10 @@ namespace PCoreBinder
 
             StackPanel right = new StackPanel();
             right.Orientation = Orientation.Horizontal;
-            right.VerticalAlignment = _isDemoMode ? VerticalAlignment.Top : VerticalAlignment.Center;
+            right.VerticalAlignment = VerticalAlignment.Top;
             if (!_isDemoMode)
             {
-                right.Margin = new Thickness(0, 0, 148, 0);
+                right.Margin = new Thickness(0, 5, 156, 0);
             }
             WindowChrome.SetIsHitTestVisibleInChrome(right, true);
             _titleRightPanel = right;
