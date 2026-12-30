@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
@@ -26,6 +27,7 @@ namespace PCoreBinder
         private readonly bool _isDemoMode;
 
         private Border _rootFrame;
+        private StackPanel _titleRightPanel;
         private Border[] _navItems;
         private Grid[] _pages;
         private int _currentTab;
@@ -149,8 +151,9 @@ namespace PCoreBinder
             chrome.GlassFrameThickness = new Thickness(-1);
             chrome.CornerRadius = new CornerRadius(8);
             chrome.ResizeBorderThickness = new Thickness(6);
-            chrome.UseAeroCaptionButtons = false;
+            chrome.UseAeroCaptionButtons = !_isDemoMode;
             WindowChrome.SetWindowChrome(this, chrome);
+            SizeChanged += delegate { UpdateCaptionButtonsInset(); };
         }
 
         protected override void OnSourceInitialized(EventArgs e)
@@ -178,6 +181,7 @@ namespace PCoreBinder
                 {
                     _rootFrame.Background = WinUiControls.BgFallback;
                 }
+                UpdateCaptionButtonsInset();
             }
             catch
             {
@@ -186,6 +190,48 @@ namespace PCoreBinder
                     _rootFrame.Background = WinUiControls.BgFallback;
                 }
             }
+        }
+
+        private void UpdateCaptionButtonsInset()
+        {
+            if (_isDemoMode || _titleRightPanel == null)
+            {
+                return;
+            }
+            double inset = 148.0;
+            try
+            {
+                WindowInteropHelper helper = new WindowInteropHelper(this);
+                IntPtr hwnd = helper.Handle;
+                if (hwnd != IntPtr.Zero)
+                {
+                    NativeMethods.RECT rc;
+                    int hr = NativeMethods.DwmGetWindowAttribute(
+                        hwnd,
+                        NativeMethods.DWMWA_CAPTION_BUTTON_BOUNDS,
+                        out rc,
+                        Marshal.SizeOf(typeof(NativeMethods.RECT)));
+                    if (hr == 0 && rc.Right > rc.Left)
+                    {
+                        double pixelWidth = (double)(rc.Right - rc.Left);
+                        PresentationSource ps = PresentationSource.FromVisual(this);
+                        double scaleX = 1.0;
+                        if (ps != null && ps.CompositionTarget != null)
+                        {
+                            scaleX = ps.CompositionTarget.TransformFromDevice.M11;
+                        }
+                        double dipWidth = pixelWidth * scaleX;
+                        if (dipWidth >= 80.0 && dipWidth <= 320.0)
+                        {
+                            inset = Math.Ceiling(dipWidth) + 10.0;
+                        }
+                    }
+                }
+            }
+            catch
+            {
+            }
+            _titleRightPanel.Margin = new Thickness(0, 0, inset, 0);
         }
 
         protected override void OnClosing(System.ComponentModel.CancelEventArgs e)
@@ -350,29 +396,39 @@ namespace PCoreBinder
 
             StackPanel right = new StackPanel();
             right.Orientation = Orientation.Horizontal;
-            right.VerticalAlignment = VerticalAlignment.Top;
+            right.VerticalAlignment = _isDemoMode ? VerticalAlignment.Top : VerticalAlignment.Center;
+            if (!_isDemoMode)
+            {
+                right.Margin = new Thickness(0, 0, 148, 0);
+            }
             WindowChrome.SetIsHitTestVisibleInChrome(right, true);
+            _titleRightPanel = right;
 
             Border permBadge = WinUiControls.CreateBadge(_isDemoMode ? "演示数据" : (_isAdmin ? "管理员模式" : "标准模式"),
                 _isDemoMode ? "accent" : (_isAdmin ? "pcore" : "waiting"));
-            permBadge.Margin = new Thickness(0, 5, 10, 0);
+            permBadge.Margin = _isDemoMode ? new Thickness(0, 5, 10, 0) : new Thickness(0);
             permBadge.ToolTip = _isAdmin ? "已获管理员权限，可管理大部分用户态游戏进程" : "标准用户权限；如需管理管理员运行的游戏，请以管理员身份运行 PCoreBinder.exe";
             right.Children.Add(permBadge);
 
-            Button minBtn = WinUiControls.CreateIconOnlyButton("\uE921", "最小化", false);
-            minBtn.Click += delegate { WindowState = WindowState.Minimized; };
-            right.Children.Add(minBtn);
-
-            Button maxBtn = WinUiControls.CreateIconOnlyButton("\uE922", "最大化 / 还原", false);
-            maxBtn.Click += delegate
+            // 离屏渲染截图不捕捉 DWM 系统按钮，因此仅演示截图模式保留自绘按钮；
+            // 正常运行时直接交由 Windows 11 原生 DWM 绘制，避免双套图标重叠并支持 Snap Layouts。
+            if (_isDemoMode)
             {
-                WindowState = (WindowState == WindowState.Maximized) ? WindowState.Normal : WindowState.Maximized;
-            };
-            right.Children.Add(maxBtn);
+                Button minBtn = WinUiControls.CreateIconOnlyButton("\uE921", "最小化", false);
+                minBtn.Click += delegate { WindowState = WindowState.Minimized; };
+                right.Children.Add(minBtn);
 
-            Button closeBtn = WinUiControls.CreateIconOnlyButton("\uE8BB", "关闭至系统托盘常驻", true);
-            closeBtn.Click += delegate { Close(); };
-            right.Children.Add(closeBtn);
+                Button maxBtn = WinUiControls.CreateIconOnlyButton("\uE922", "最大化 / 还原", false);
+                maxBtn.Click += delegate
+                {
+                    WindowState = (WindowState == WindowState.Maximized) ? WindowState.Normal : WindowState.Maximized;
+                };
+                right.Children.Add(maxBtn);
+
+                Button closeBtn = WinUiControls.CreateIconOnlyButton("\uE8BB", "关闭至系统托盘常驻", true);
+                closeBtn.Click += delegate { Close(); };
+                right.Children.Add(closeBtn);
+            }
 
             Grid.SetColumn(right, 1);
             bar.Children.Add(right);

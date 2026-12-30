@@ -15,11 +15,21 @@ namespace PCoreBinder
         public const int ERROR_INVALID_PARAMETER = 87;
 
         // Windows 11 DWM 云母与圆角属性
+        public const int DWMWA_CAPTION_BUTTON_BOUNDS = 5;
         public const int DWMWA_USE_IMMERSIVE_DARK_MODE = 20;
         public const int DWMWA_WINDOW_CORNER_PREFERENCE = 33;
         public const int DWMWA_SYSTEMBACKDROP_TYPE = 38;
         public const int DWMWCP_ROUND = 2;
         public const int DWMSBT_MAINWINDOW = 2; // Mica 云母背板
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct RECT
+        {
+            public int Left;
+            public int Top;
+            public int Right;
+            public int Bottom;
+        }
 
         [StructLayout(LayoutKind.Explicit, Size = 32)]
         public struct SYSTEM_CPU_SET_INFORMATION
@@ -143,5 +153,8 @@ namespace PCoreBinder
 
         [DllImport("dwmapi.dll")]
         public static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
+
+        [DllImport("dwmapi.dll")]
+        public static extern int DwmGetWindowAttribute(IntPtr hwnd, int attr, out RECT attrValue, int attrSize);
     }
 }
