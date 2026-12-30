@@ -1,0 +1,29 @@
+# 本地设置、自检与诊断
+config.json
+config.json.bak
+selftest_result.txt
+screenshot_error.txt
+*.tmp*
+*.log
+
+# 编译产物通过 GitHub Release 分发
+/PCoreBinder.exe
+/PCoreBinder_check.exe
+*.Verify.exe
+/tools/IconGen.exe
+*.pdb
+/bin/
+/obj/
+
+# 开发环境与本地凭据
+.vs/
+*.user
+*.suo
+.env
+.env.*
+*.pfx
+*.pem
+*.key
+*.snk
+Thumbs.db
+Desktop.ini

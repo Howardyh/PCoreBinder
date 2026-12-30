@@ -1,0 +1,746 @@
+using System;
+using System.IO;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using System.Windows.Input;
+using System.Windows.Media;
+using System.Windows.Media.Animation;
+using System.Windows.Media.Imaging;
+using System.Windows.Shapes;
+
+namespace PCoreBinder
+{
+    public static class WinUiControls
+    {
+        // 主字体与图标字体
+        public static readonly FontFamily MainFont = new FontFamily("Segoe UI Variable Display, Segoe UI, Microsoft YaHei UI");
+        public static readonly FontFamily IconFont = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets");
+        public static readonly FontFamily MonoFont = new FontFamily("Cascadia Mono, Consolas");
+
+        // WinUI 3 Dark Fluent 色彩 Token
+        public static readonly SolidColorBrush BgFallback = BrushFromHex("#FF1C1C1E");
+        public static readonly SolidColorBrush NavPaneBg = BrushFromHex("#38151517");
+        public static readonly SolidColorBrush ContentWellBg = BrushFromHex("#8A1E1E20");
+        public static readonly SolidColorBrush CardSurface = BrushFromHex("#C22B2B2E");
+        public static readonly SolidColorBrush CardSurfaceHover = BrushFromHex("#D6323236");
+        public static readonly SolidColorBrush CardBorder = BrushFromHex("#1DFFFFFF");
+        public static readonly SolidColorBrush SubtleItemBg = BrushFromHex("#80232326");
+        public static readonly SolidColorBrush SubtleItemHover = BrushFromHex("#A82F2F34");
+        public static readonly SolidColorBrush DividerBrush = BrushFromHex("#18FFFFFF");
+
+        public static readonly SolidColorBrush TextPrimary = BrushFromHex("#FFFFFFFF");
+        public static readonly SolidColorBrush TextSecondary = BrushFromHex("#C4FFFFFF");
+        public static readonly SolidColorBrush TextTertiary = BrushFromHex("#8AFFFFFF");
+
+        public static readonly SolidColorBrush Accent = BrushFromHex("#FF4CC2FF");
+        public static readonly SolidColorBrush AccentHover = BrushFromHex("#FF69CEFF");
+        public static readonly SolidColorBrush AccentPressed = BrushFromHex("#FF34A8E6");
+        public static readonly SolidColorBrush AccentDarkText = BrushFromHex("#FF061926");
+        public static readonly SolidColorBrush AccentSoftBg = BrushFromHex("#224CC2FF");
+        public static readonly SolidColorBrush AccentSoftBorder = BrushFromHex("#554CC2FF");
+
+        // 语义状态色
+        public static readonly SolidColorBrush PCoreFg = BrushFromHex("#FF6CCB5F");
+        public static readonly SolidColorBrush PCoreBg = BrushFromHex("#246CCB5F");
+        public static readonly SolidColorBrush PCoreBorder = BrushFromHex("#556CCB5F");
+
+        public static readonly SolidColorBrush ECoreFg = BrushFromHex("#FFB4A0FF");
+        public static readonly SolidColorBrush ECoreBg = BrushFromHex("#24B4A0FF");
+        public static readonly SolidColorBrush ECoreBorder = BrushFromHex("#55B4A0FF");
+
+        public static readonly SolidColorBrush ShieldFg = BrushFromHex("#FFFCE100");
+        public static readonly SolidColorBrush ShieldBg = BrushFromHex("#22FCE100");
+        public static readonly SolidColorBrush ShieldBorder = BrushFromHex("#55FCE100");
+
+        public static readonly SolidColorBrush NeutralFg = BrushFromHex("#B8FFFFFF");
+        public static readonly SolidColorBrush NeutralBg = BrushFromHex("#18FFFFFF");
+        public static readonly SolidColorBrush NeutralBorder = BrushFromHex("#26FFFFFF");
+
+        public static readonly SolidColorBrush ErrorFg = BrushFromHex("#FFFF6B6B");
+        public static readonly SolidColorBrush ErrorBg = BrushFromHex("#24FF6B6B");
+        public static readonly SolidColorBrush CloseHoverBg = BrushFromHex("#FFC42B1C");
+
+        public static SolidColorBrush BrushFromHex(string hex)
+        {
+            Color c = (Color)ColorConverter.ConvertFromString(hex);
+            SolidColorBrush b = new SolidColorBrush(c);
+            b.Freeze();
+            return b;
+        }
+
+        public static Border CreateCard(UIElement child, Thickness padding, Thickness margin)
+        {
+            Border b = new Border();
+            b.Background = CardSurface;
+            b.BorderBrush = CardBorder;
+            b.BorderThickness = new Thickness(1);
+            b.CornerRadius = new CornerRadius(8);
+            b.Padding = padding;
+            b.Margin = margin;
+            b.Child = child;
+            return b;
+        }
+
+        public static Border CreateSettingsCard(string iconGlyph, string title, string subtitle, UIElement rightElement, Brush iconColor)
+        {
+            TextBlock subtitleBlock;
+            return CreateSettingsCard(iconGlyph, title, subtitle, rightElement, iconColor, out subtitleBlock);
+        }
+
+        public static Border CreateSettingsCard(string iconGlyph, string title, string subtitle, UIElement rightElement, Brush iconColor, out TextBlock subtitleBlock)
+        {
+            Grid grid = new Grid();
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(36) });
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            Border iconBox = new Border();
+            iconBox.Width = 28;
+            iconBox.Height = 28;
+            iconBox.CornerRadius = new CornerRadius(6);
+            iconBox.Background = BrushFromHex("#16FFFFFF");
+            iconBox.HorizontalAlignment = HorizontalAlignment.Left;
+            iconBox.VerticalAlignment = VerticalAlignment.Center;
+            TextBlock icon = new TextBlock();
+            icon.Text = iconGlyph;
+            icon.FontFamily = IconFont;
+            icon.FontSize = 14;
+            icon.Foreground = iconColor != null ? iconColor : Accent;
+            icon.HorizontalAlignment = HorizontalAlignment.Center;
+            icon.VerticalAlignment = VerticalAlignment.Center;
+            iconBox.Child = icon;
+            Grid.SetColumn(iconBox, 0);
+            grid.Children.Add(iconBox);
+
+            StackPanel textStack = new StackPanel();
+            textStack.VerticalAlignment = VerticalAlignment.Center;
+            textStack.Margin = new Thickness(4, 0, 14, 0);
+
+            TextBlock titleTb = new TextBlock();
+            titleTb.Text = title;
+            titleTb.FontFamily = MainFont;
+            titleTb.FontSize = 13.5;
+            titleTb.FontWeight = FontWeights.SemiBold;
+            titleTb.Foreground = TextPrimary;
+            titleTb.TextWrapping = TextWrapping.Wrap;
+            textStack.Children.Add(titleTb);
+
+            subtitleBlock = null;
+            if (!string.IsNullOrEmpty(subtitle))
+            {
+                TextBlock subTb = new TextBlock();
+                subtitleBlock = subTb;
+                subTb.Text = subtitle;
+                subTb.FontFamily = MainFont;
+                subTb.FontSize = 11.5;
+                subTb.Foreground = TextSecondary;
+                subTb.TextWrapping = TextWrapping.Wrap;
+                subTb.Margin = new Thickness(0, 2, 0, 0);
+                textStack.Children.Add(subTb);
+            }
+
+            Grid.SetColumn(textStack, 1);
+            grid.Children.Add(textStack);
+
+            if (rightElement != null)
+            {
+                FrameworkElement fe = rightElement as FrameworkElement;
+                if (fe != null)
+                {
+                    fe.VerticalAlignment = VerticalAlignment.Center;
+                }
+                Grid.SetColumn(rightElement, 2);
+                grid.Children.Add(rightElement);
+            }
+
+            return CreateCard(grid, new Thickness(16, 10, 16, 10), new Thickness(0, 0, 0, 8));
+        }
+
+        public static Border CreateBadge(string text, string kind)
+        {
+            Brush fg = NeutralFg;
+            Brush bg = NeutralBg;
+            Brush bd = NeutralBorder;
+
+            if (kind == "pcore")
+            {
+                fg = PCoreFg; bg = PCoreBg; bd = PCoreBorder;
+            }
+            else if (kind == "ecore")
+            {
+                fg = ECoreFg; bg = ECoreBg; bd = ECoreBorder;
+            }
+            else if (kind == "shield" || kind == "waiting")
+            {
+                fg = ShieldFg; bg = ShieldBg; bd = ShieldBorder;
+            }
+            else if (kind == "accent")
+            {
+                fg = Accent; bg = AccentSoftBg; bd = AccentSoftBorder;
+            }
+            else if (kind == "error")
+            {
+                fg = ErrorFg; bg = ErrorBg; bd = ErrorFg;
+            }
+
+            Border badge = new Border();
+            badge.Background = bg;
+            badge.BorderBrush = bd;
+            badge.BorderThickness = new Thickness(1);
+            badge.CornerRadius = new CornerRadius(10);
+            badge.Padding = new Thickness(8, 2.5, 8, 2.5);
+            badge.VerticalAlignment = VerticalAlignment.Center;
+
+            TextBlock tb = new TextBlock();
+            tb.Text = text;
+            tb.FontFamily = MainFont;
+            tb.FontSize = 11;
+            tb.FontWeight = FontWeights.Medium;
+            tb.Foreground = fg;
+            tb.TextTrimming = TextTrimming.CharacterEllipsis;
+            tb.HorizontalAlignment = HorizontalAlignment.Center;
+            tb.VerticalAlignment = VerticalAlignment.Center;
+            badge.Child = tb;
+            return badge;
+        }
+
+        public static Button CreatePrimaryButton(string text, string iconGlyph, Thickness padding)
+        {
+            Button btn = new Button();
+            btn.Content = BuildButtonContent(iconGlyph, text);
+            btn.Style = BuildFluentButtonStyle(Accent, AccentHover, AccentPressed, AccentDarkText, Accent, new CornerRadius(5), padding);
+            btn.Cursor = Cursors.Hand;
+            return btn;
+        }
+
+        public static Button CreateSubtleButton(string text, string iconGlyph, Thickness padding)
+        {
+            Button btn = new Button();
+            btn.Content = BuildButtonContent(iconGlyph, text);
+            btn.Style = BuildFluentButtonStyle(
+                BrushFromHex("#1AFFFFFF"),
+                BrushFromHex("#28FFFFFF"),
+                BrushFromHex("#12FFFFFF"),
+                TextPrimary,
+                BrushFromHex("#24FFFFFF"),
+                new CornerRadius(5),
+                padding);
+            btn.Cursor = Cursors.Hand;
+            return btn;
+        }
+
+        public static Button CreateECoreButton(string text, string iconGlyph, Thickness padding)
+        {
+            Button btn = new Button();
+            btn.Content = BuildButtonContent(iconGlyph, text);
+            btn.Style = BuildFluentButtonStyle(
+                ECoreFg,
+                BrushFromHex("#FFC9BAFF"),
+                BrushFromHex("#FF9C84F5"),
+                BrushFromHex("#FF160B2E"),
+                ECoreFg,
+                new CornerRadius(5),
+                padding);
+            btn.Cursor = Cursors.Hand;
+            return btn;
+        }
+
+        public static Button CreateIconOnlyButton(string iconGlyph, string tooltip, bool isDangerClose)
+        {
+            Button btn = new Button();
+            btn.Width = isDangerClose ? 44 : 42;
+            btn.Height = 32;
+            btn.ToolTip = tooltip;
+            TextBlock tb = new TextBlock();
+            tb.Text = iconGlyph;
+            tb.FontFamily = IconFont;
+            tb.FontSize = 10;
+            tb.Foreground = TextSecondary;
+            tb.HorizontalAlignment = HorizontalAlignment.Center;
+            tb.VerticalAlignment = VerticalAlignment.Center;
+            btn.Content = tb;
+
+            Brush hoverBg = isDangerClose ? CloseHoverBg : BrushFromHex("#1EFFFFFF");
+            Brush pressBg = isDangerClose ? BrushFromHex("#FFA62316") : BrushFromHex("#12FFFFFF");
+            btn.Style = BuildFluentButtonStyle(Brushes.Transparent, hoverBg, pressBg, TextPrimary, Brushes.Transparent, new CornerRadius(0), new Thickness(0));
+            return btn;
+        }
+
+        // 文字和图标继承按钮样式的 Foreground，切换选中样式时同时更新。
+        private static UIElement BuildButtonContent(string iconGlyph, string text)
+        {
+            StackPanel sp = new StackPanel();
+            sp.Orientation = Orientation.Horizontal;
+            sp.HorizontalAlignment = HorizontalAlignment.Center;
+            sp.VerticalAlignment = VerticalAlignment.Center;
+
+            if (!string.IsNullOrEmpty(iconGlyph))
+            {
+                TextBlock ic = new TextBlock();
+                ic.Text = iconGlyph;
+                ic.FontFamily = IconFont;
+                ic.FontSize = 13;
+                ic.VerticalAlignment = VerticalAlignment.Center;
+                ic.Margin = new Thickness(0, 0, string.IsNullOrEmpty(text) ? 0 : 6, 0);
+                sp.Children.Add(ic);
+            }
+
+            if (!string.IsNullOrEmpty(text))
+            {
+                TextBlock tb = new TextBlock();
+                tb.Text = text;
+                tb.FontFamily = MainFont;
+                tb.FontSize = 12.5;
+                tb.FontWeight = FontWeights.SemiBold;
+                tb.VerticalAlignment = VerticalAlignment.Center;
+                sp.Children.Add(tb);
+            }
+
+            return sp;
+        }
+
+        public static Style BuildFluentButtonStyle(Brush normalBg, Brush hoverBg, Brush pressBg, Brush fg, Brush borderBg, CornerRadius radius, Thickness padding)
+        {
+            Style style = new Style(typeof(Button));
+            style.Setters.Add(new Setter(Control.BackgroundProperty, normalBg));
+            style.Setters.Add(new Setter(Control.ForegroundProperty, fg));
+            style.Setters.Add(new Setter(Control.BorderBrushProperty, borderBg));
+            style.Setters.Add(new Setter(Control.BorderThicknessProperty, new Thickness(1)));
+            style.Setters.Add(new Setter(Control.PaddingProperty, padding));
+            style.Setters.Add(new Setter(Control.FontFamilyProperty, MainFont));
+            style.Setters.Add(new Setter(FrameworkElement.FocusVisualStyleProperty, null));
+
+            ControlTemplate tpl = new ControlTemplate(typeof(Button));
+            FrameworkElementFactory border = new FrameworkElementFactory(typeof(Border));
+            border.Name = "bd";
+            border.SetValue(Border.CornerRadiusProperty, radius);
+            border.SetValue(Border.BackgroundProperty, new TemplateBindingExtension(Control.BackgroundProperty));
+            border.SetValue(Border.BorderBrushProperty, new TemplateBindingExtension(Control.BorderBrushProperty));
+            border.SetValue(Border.BorderThicknessProperty, new TemplateBindingExtension(Control.BorderThicknessProperty));
+            border.SetValue(Border.PaddingProperty, new TemplateBindingExtension(Control.PaddingProperty));
+
+            FrameworkElementFactory presenter = new FrameworkElementFactory(typeof(ContentPresenter));
+            presenter.SetValue(FrameworkElement.HorizontalAlignmentProperty, HorizontalAlignment.Center);
+            presenter.SetValue(FrameworkElement.VerticalAlignmentProperty, VerticalAlignment.Center);
+            border.AppendChild(presenter);
+            tpl.VisualTree = border;
+
+            Trigger hover = new Trigger();
+            hover.Property = UIElement.IsMouseOverProperty;
+            hover.Value = true;
+            hover.Setters.Add(new Setter(Border.BackgroundProperty, hoverBg, "bd"));
+            tpl.Triggers.Add(hover);
+
+            Trigger pressed = new Trigger();
+            pressed.Property = ButtonBase.IsPressedProperty;
+            pressed.Value = true;
+            pressed.Setters.Add(new Setter(Border.BackgroundProperty, pressBg, "bd"));
+            tpl.Triggers.Add(pressed);
+
+            Trigger disabled = new Trigger();
+            disabled.Property = UIElement.IsEnabledProperty;
+            disabled.Value = false;
+            disabled.Setters.Add(new Setter(UIElement.OpacityProperty, 0.42, "bd"));
+            tpl.Triggers.Add(disabled);
+
+            style.Setters.Add(new Setter(Control.TemplateProperty, tpl));
+            return style;
+        }
+
+        public static CheckBox CreateToggleSwitch(bool initialValue, Action<bool> onChanged)
+        {
+            CheckBox cb = new CheckBox();
+            cb.IsChecked = initialValue;
+            cb.Cursor = Cursors.Hand;
+            cb.FocusVisualStyle = null;
+
+            ControlTemplate tpl = new ControlTemplate(typeof(CheckBox));
+            FrameworkElementFactory root = new FrameworkElementFactory(typeof(Grid));
+            root.SetValue(FrameworkElement.WidthProperty, 44.0);
+            root.SetValue(FrameworkElement.HeightProperty, 22.0);
+
+            FrameworkElementFactory track = new FrameworkElementFactory(typeof(Border));
+            track.Name = "track";
+            track.SetValue(Border.CornerRadiusProperty, new CornerRadius(11));
+            track.SetValue(Border.BackgroundProperty, BrushFromHex("#22181818"));
+            track.SetValue(Border.BorderBrushProperty, BrushFromHex("#99FFFFFF"));
+            track.SetValue(Border.BorderThicknessProperty, new Thickness(1));
+
+            FrameworkElementFactory thumb = new FrameworkElementFactory(typeof(Ellipse));
+            thumb.Name = "thumb";
+            thumb.SetValue(FrameworkElement.WidthProperty, 12.0);
+            thumb.SetValue(FrameworkElement.HeightProperty, 12.0);
+            thumb.SetValue(Shape.FillProperty, BrushFromHex("#CCFFFFFF"));
+            thumb.SetValue(FrameworkElement.HorizontalAlignmentProperty, HorizontalAlignment.Left);
+            thumb.SetValue(FrameworkElement.VerticalAlignmentProperty, VerticalAlignment.Center);
+            thumb.SetValue(FrameworkElement.MarginProperty, new Thickness(4, 0, 0, 0));
+
+            track.AppendChild(thumb);
+            root.AppendChild(track);
+            tpl.VisualTree = root;
+
+            Trigger checkedTrig = new Trigger();
+            checkedTrig.Property = ToggleButton.IsCheckedProperty;
+            checkedTrig.Value = true;
+            checkedTrig.Setters.Add(new Setter(Border.BackgroundProperty, Accent, "track"));
+            checkedTrig.Setters.Add(new Setter(Border.BorderBrushProperty, Accent, "track"));
+            checkedTrig.Setters.Add(new Setter(Shape.FillProperty, AccentDarkText, "thumb"));
+            // 两端圆心 (11, 11) 与 (33, 11)，扣除 1px 边框及 6px 半径。
+            checkedTrig.Setters.Add(new Setter(FrameworkElement.MarginProperty, new Thickness(26, 0, 0, 0), "thumb"));
+            tpl.Triggers.Add(checkedTrig);
+
+            Trigger hoverTrig = new Trigger();
+            hoverTrig.Property = UIElement.IsMouseOverProperty;
+            hoverTrig.Value = true;
+            hoverTrig.Setters.Add(new Setter(UIElement.OpacityProperty, 0.9, "track"));
+            tpl.Triggers.Add(hoverTrig);
+
+            cb.Template = tpl;
+            cb.Checked += AnimateToggleThumb;
+            cb.Unchecked += AnimateToggleThumb;
+            if (onChanged != null)
+            {
+                cb.Checked += delegate { onChanged(true); };
+                cb.Unchecked += delegate { onChanged(false); };
+            }
+            return cb;
+        }
+
+        private static void AnimateToggleThumb(object sender, RoutedEventArgs args)
+        {
+            CheckBox cb = (CheckBox)sender;
+            if (!cb.IsVisible || !SystemParameters.ClientAreaAnimation || cb.Template == null) return;
+            Ellipse thumb = cb.Template.FindName("thumb", cb) as Ellipse;
+            if (thumb == null) return;
+
+            // 触发器已将布局切换到终点。仅平移动画，不逐帧重新测量整张卡片。
+            TranslateTransform offset = thumb.RenderTransform as TranslateTransform;
+            double previous = offset == null ? 0 : offset.X;
+            offset = new TranslateTransform();
+            thumb.RenderTransform = offset;
+            DoubleAnimation slide = new DoubleAnimation(previous + (cb.IsChecked == true ? -22 : 22),
+                0, TimeSpan.FromMilliseconds(140));
+            slide.EasingFunction = new QuadraticEase { EasingMode = EasingMode.EaseOut };
+            slide.FillBehavior = FillBehavior.Stop;
+            offset.BeginAnimation(TranslateTransform.XProperty, slide);
+        }
+
+        public static CheckBox CreateFluentCheckBox(bool initialValue, Action<bool> onChanged)
+        {
+            CheckBox cb = new CheckBox();
+            cb.IsChecked = initialValue;
+            cb.Cursor = Cursors.Hand;
+            cb.FocusVisualStyle = null;
+            cb.VerticalAlignment = VerticalAlignment.Center;
+
+            ControlTemplate tpl = new ControlTemplate(typeof(CheckBox));
+            FrameworkElementFactory box = new FrameworkElementFactory(typeof(Border));
+            box.Name = "box";
+            box.SetValue(FrameworkElement.WidthProperty, 18.0);
+            box.SetValue(FrameworkElement.HeightProperty, 18.0);
+            box.SetValue(Border.CornerRadiusProperty, new CornerRadius(4));
+            box.SetValue(Border.BackgroundProperty, BrushFromHex("#24141414"));
+            box.SetValue(Border.BorderBrushProperty, BrushFromHex("#88FFFFFF"));
+            box.SetValue(Border.BorderThicknessProperty, new Thickness(1));
+
+            FrameworkElementFactory check = new FrameworkElementFactory(typeof(TextBlock));
+            check.Name = "chk";
+            check.SetValue(TextBlock.TextProperty, "\uE73E");
+            check.SetValue(TextBlock.FontFamilyProperty, IconFont);
+            check.SetValue(TextBlock.FontSizeProperty, 11.0);
+            check.SetValue(TextBlock.FontWeightProperty, FontWeights.Bold);
+            check.SetValue(TextBlock.ForegroundProperty, AccentDarkText);
+            check.SetValue(FrameworkElement.HorizontalAlignmentProperty, HorizontalAlignment.Center);
+            check.SetValue(FrameworkElement.VerticalAlignmentProperty, VerticalAlignment.Center);
+            check.SetValue(UIElement.VisibilityProperty, Visibility.Collapsed);
+
+            box.AppendChild(check);
+            tpl.VisualTree = box;
+
+            Trigger trChecked = new Trigger();
+            trChecked.Property = ToggleButton.IsCheckedProperty;
+            trChecked.Value = true;
+            trChecked.Setters.Add(new Setter(Border.BackgroundProperty, Accent, "box"));
+            trChecked.Setters.Add(new Setter(Border.BorderBrushProperty, Accent, "box"));
+            trChecked.Setters.Add(new Setter(UIElement.VisibilityProperty, Visibility.Visible, "chk"));
+            tpl.Triggers.Add(trChecked);
+
+            cb.Template = tpl;
+            if (onChanged != null)
+            {
+                cb.Checked += delegate { onChanged(true); };
+                cb.Unchecked += delegate { onChanged(false); };
+            }
+            return cb;
+        }
+
+        public static TextBox CreateFluentTextBox(string placeholder)
+        {
+            TextBox tb = new TextBox();
+            tb.FontFamily = MainFont;
+            tb.FontSize = 12.5;
+            tb.Foreground = TextPrimary;
+            tb.CaretBrush = Accent;
+            tb.Background = BrushFromHex("#8818181A");
+            tb.BorderBrush = BrushFromHex("#28FFFFFF");
+            tb.BorderThickness = new Thickness(1);
+            tb.Padding = new Thickness(10, 6, 10, 6);
+            tb.Tag = placeholder;
+            tb.VerticalContentAlignment = VerticalAlignment.Center;
+
+            ControlTemplate tpl = new ControlTemplate(typeof(TextBox));
+            FrameworkElementFactory bd = new FrameworkElementFactory(typeof(Border));
+            bd.Name = "bd";
+            bd.SetValue(Border.CornerRadiusProperty, new CornerRadius(5));
+            bd.SetValue(Border.BackgroundProperty, new TemplateBindingExtension(Control.BackgroundProperty));
+            bd.SetValue(Border.BorderBrushProperty, new TemplateBindingExtension(Control.BorderBrushProperty));
+            bd.SetValue(Border.BorderThicknessProperty, new TemplateBindingExtension(Control.BorderThicknessProperty));
+
+            FrameworkElementFactory grid = new FrameworkElementFactory(typeof(Grid));
+            FrameworkElementFactory sv = new FrameworkElementFactory(typeof(ScrollViewer));
+            sv.Name = "PART_ContentHost";
+            sv.SetValue(FrameworkElement.VerticalAlignmentProperty, VerticalAlignment.Center);
+            grid.AppendChild(sv);
+
+            FrameworkElementFactory hint = new FrameworkElementFactory(typeof(TextBlock));
+            hint.Name = "hint";
+            hint.SetValue(TextBlock.TextProperty, new TemplateBindingExtension(FrameworkElement.TagProperty));
+            hint.SetValue(TextBlock.ForegroundProperty, TextTertiary);
+            hint.SetValue(TextBlock.FontFamilyProperty, MainFont);
+            hint.SetValue(TextBlock.FontSizeProperty, 12.5);
+            hint.SetValue(TextBlock.TextTrimmingProperty, TextTrimming.CharacterEllipsis);
+            hint.SetValue(FrameworkElement.MarginProperty, new Thickness(10, 0, 8, 0));
+            hint.SetValue(FrameworkElement.VerticalAlignmentProperty, VerticalAlignment.Center);
+            hint.SetValue(UIElement.IsHitTestVisibleProperty, false);
+            hint.SetValue(UIElement.VisibilityProperty, Visibility.Collapsed);
+            grid.AppendChild(hint);
+
+            bd.AppendChild(grid);
+            tpl.VisualTree = bd;
+
+            Trigger empty = new Trigger();
+            empty.Property = TextBox.TextProperty;
+            empty.Value = "";
+            empty.Setters.Add(new Setter(UIElement.VisibilityProperty, Visibility.Visible, "hint"));
+            tpl.Triggers.Add(empty);
+
+            Trigger focused = new Trigger();
+            focused.Property = UIElement.IsKeyboardFocusedProperty;
+            focused.Value = true;
+            focused.Setters.Add(new Setter(Border.BorderBrushProperty, Accent, "bd"));
+            focused.Setters.Add(new Setter(Border.BackgroundProperty, BrushFromHex("#CC141416"), "bd"));
+            tpl.Triggers.Add(focused);
+
+            tb.Template = tpl;
+            return tb;
+        }
+
+        public static Style CreateSlimScrollBarStyle()
+        {
+            string xaml =
+                "<Style xmlns=\"http://schemas.microsoft.com/winfx/2006/xaml/presentation\" " +
+                "xmlns:x=\"http://schemas.microsoft.com/winfx/2006/xaml\" TargetType=\"ScrollBar\">" +
+                "<Setter Property=\"Width\" Value=\"6\"/>" +
+                "<Setter Property=\"MinWidth\" Value=\"6\"/>" +
+                "<Setter Property=\"Background\" Value=\"Transparent\"/>" +
+                "<Setter Property=\"Template\">" +
+                "<Setter.Value>" +
+                "<ControlTemplate TargetType=\"ScrollBar\">" +
+                "<Grid Background=\"Transparent\">" +
+                "<Track x:Name=\"PART_Track\" Orientation=\"Vertical\" IsDirectionReversed=\"true\">" +
+                "<Track.DecreaseRepeatButton><RepeatButton Command=\"ScrollBar.PageUpCommand\" Opacity=\"0\" Focusable=\"false\"/></Track.DecreaseRepeatButton>" +
+                "<Track.IncreaseRepeatButton><RepeatButton Command=\"ScrollBar.PageDownCommand\" Opacity=\"0\" Focusable=\"false\"/></Track.IncreaseRepeatButton>" +
+                "<Track.Thumb><Thumb><Thumb.Template><ControlTemplate TargetType=\"Thumb\">" +
+                "<Border CornerRadius=\"3\" Background=\"#50FFFFFF\" Margin=\"0,2,0,2\"/>" +
+                "</ControlTemplate></Thumb.Template></Thumb></Track.Thumb>" +
+                "</Track>" +
+                "</Grid>" +
+                "</ControlTemplate>" +
+                "</Setter.Value>" +
+                "</Setter>" +
+                "</Style>";
+            return (Style)System.Windows.Markup.XamlReader.Parse(xaml);
+        }
+
+        public static Border CreateNavItem(string iconGlyph, string label, bool selected, Action onClick)
+        {
+            Border container = new Border();
+            container.Height = 38;
+            container.Margin = new Thickness(8, 2, 8, 2);
+            container.CornerRadius = new CornerRadius(6);
+            container.Cursor = Cursors.Hand;
+            container.Background = selected ? BrushFromHex("#1AFFFFFF") : Brushes.Transparent;
+
+            Grid grid = new Grid();
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(8) });
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(30) });
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+
+            Border indicator = new Border();
+            indicator.Name = "indicator";
+            indicator.Width = 3;
+            indicator.Height = 16;
+            indicator.CornerRadius = new CornerRadius(1.5);
+            indicator.Background = selected ? Accent : Brushes.Transparent;
+            indicator.HorizontalAlignment = HorizontalAlignment.Left;
+            indicator.VerticalAlignment = VerticalAlignment.Center;
+            Grid.SetColumn(indicator, 0);
+            grid.Children.Add(indicator);
+
+            TextBlock icon = new TextBlock();
+            icon.Text = iconGlyph;
+            icon.FontFamily = IconFont;
+            icon.FontSize = 15;
+            icon.Foreground = selected ? Accent : TextSecondary;
+            icon.HorizontalAlignment = HorizontalAlignment.Center;
+            icon.VerticalAlignment = VerticalAlignment.Center;
+            Grid.SetColumn(icon, 1);
+            grid.Children.Add(icon);
+
+            TextBlock text = new TextBlock();
+            text.Text = label;
+            text.FontFamily = MainFont;
+            text.FontSize = 13;
+            text.FontWeight = selected ? FontWeights.SemiBold : FontWeights.Normal;
+            text.Foreground = selected ? TextPrimary : TextSecondary;
+            text.VerticalAlignment = VerticalAlignment.Center;
+            text.Margin = new Thickness(4, 0, 8, 0);
+            Grid.SetColumn(text, 2);
+            grid.Children.Add(text);
+
+            container.Child = grid;
+            container.Tag = new object[] { indicator, icon, text };
+
+            container.MouseEnter += delegate
+            {
+                if (indicator.Background == Brushes.Transparent)
+                {
+                    container.Background = BrushFromHex("#10FFFFFF");
+                }
+            };
+            container.MouseLeave += delegate
+            {
+                if (indicator.Background == Brushes.Transparent)
+                {
+                    container.Background = Brushes.Transparent;
+                }
+            };
+            container.MouseLeftButtonUp += delegate
+            {
+                if (onClick != null)
+                {
+                    onClick();
+                }
+            };
+
+            return container;
+        }
+
+        public static void SetNavItemSelected(Border container, bool selected)
+        {
+            object[] parts = container.Tag as object[];
+            if (parts == null || parts.Length < 3)
+            {
+                return;
+            }
+            Border indicator = (Border)parts[0];
+            TextBlock icon = (TextBlock)parts[1];
+            TextBlock text = (TextBlock)parts[2];
+
+            container.Background = selected ? BrushFromHex("#1CFFFFFF") : Brushes.Transparent;
+            indicator.Background = selected ? Accent : Brushes.Transparent;
+            icon.Foreground = selected ? Accent : TextSecondary;
+            text.Foreground = selected ? TextPrimary : TextSecondary;
+            text.FontWeight = selected ? FontWeights.SemiBold : FontWeights.Normal;
+        }
+
+        public static FrameworkElement CreateCpuTile(CoreInfo core)
+        {
+            Border tile = new Border();
+            tile.Height = 32;
+            tile.Margin = new Thickness(2);
+            tile.CornerRadius = new CornerRadius(5);
+            if (core.IsPCore)
+            {
+                tile.Background = PCoreBg;
+                tile.BorderBrush = PCoreBorder;
+            }
+            else
+            {
+                tile.Background = ECoreBg;
+                tile.BorderBrush = ECoreBorder;
+            }
+            tile.BorderThickness = new Thickness(1);
+
+            StackPanel sp = new StackPanel();
+            sp.HorizontalAlignment = HorizontalAlignment.Center;
+            sp.VerticalAlignment = VerticalAlignment.Center;
+
+            TextBlock num = new TextBlock();
+            num.Text = core.LogicalIndex.ToString();
+            num.FontFamily = MonoFont;
+            num.FontSize = 11;
+            num.FontWeight = FontWeights.SemiBold;
+            num.Foreground = core.IsPCore ? PCoreFg : ECoreFg;
+            num.HorizontalAlignment = HorizontalAlignment.Center;
+            sp.Children.Add(num);
+
+            TextBlock tag = new TextBlock();
+            tag.Text = core.IsPCore ? "P" : "E";
+            tag.FontFamily = MainFont;
+            tag.FontSize = 8.5;
+            tag.Foreground = num.Foreground;
+            tag.HorizontalAlignment = HorizontalAlignment.Center;
+            tag.Margin = new Thickness(0);
+            sp.Children.Add(tag);
+
+            tile.Child = sp;
+            tile.ToolTip = string.Format("逻辑核心 CPU {0} ({1})\n物理核心索引: {2} · EfficiencyClass: {3} · CpuSetId: 0x{4:X}",
+                core.LogicalIndex,
+                core.IsPCore ? "性能大核 P-Core" : "能效小核 E-Core",
+                core.CoreIndex,
+                core.EfficiencyClass,
+                core.CpuSetId);
+            return tile;
+        }
+
+        public static UIElement CreateLogoImage(double size)
+        {
+            try
+            {
+                using (Stream stream = typeof(WinUiControls).Assembly.GetManifestResourceStream("PCoreBinder.logo.png"))
+                {
+                    if (stream != null)
+                    {
+                        BitmapFrame bmp = BitmapFrame.Create(stream, BitmapCreateOptions.None, BitmapCacheOption.OnLoad);
+                        bmp.Freeze();
+                        Image img = new Image { Source = bmp, Width = size, Height = size };
+                        RenderOptions.SetBitmapScalingMode(img, BitmapScalingMode.HighQuality);
+                        return img;
+                    }
+                }
+            }
+            catch (FileFormatException) { }
+
+            // 兜底纯矢量 Logo
+            Border b = new Border();
+            b.Width = size;
+            b.Height = size;
+            b.CornerRadius = new CornerRadius(size * 0.22);
+            b.Background = BrushFromHex("#FF1E293B");
+            b.BorderBrush = Accent;
+            b.BorderThickness = new Thickness(1.5);
+            TextBlock tb = new TextBlock();
+            tb.Text = "P";
+            tb.FontFamily = MainFont;
+            tb.FontWeight = FontWeights.Bold;
+            tb.FontSize = size * 0.58;
+            tb.Foreground = Accent;
+            tb.HorizontalAlignment = HorizontalAlignment.Center;
+            tb.VerticalAlignment = VerticalAlignment.Center;
+            b.Child = tb;
+            return b;
+        }
+    }
+}
