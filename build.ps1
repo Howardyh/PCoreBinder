@@ -42,11 +42,13 @@ $adminManifestPath = Join-Path $srcDir 'app.manifest'
 $sources = @(
     (Join-Path $srcDir 'AssemblyInfo.cs'),
     (Join-Path $srcDir 'NativeMethods.cs'),
+    (Join-Path $srcDir 'PowerPlanService.cs'),
     (Join-Path $srcDir 'CpuTopologyService.cs'),
     (Join-Path $srcDir 'AntiCheatGuard.cs'),
     (Join-Path $srcDir 'AppConfig.cs'),
     (Join-Path $srcDir 'ProcessMonitorService.cs'),
     (Join-Path $srcDir 'WinUiControls.cs'),
+    (Join-Path $srcDir 'TrayHoverPopup.cs'),
     (Join-Path $srcDir 'TrayService.cs'),
     (Join-Path $srcDir 'MainWindow.cs'),
     (Join-Path $srcDir 'Program.cs')
@@ -116,13 +118,15 @@ if ($RunVerify) {
             $code = Invoke-Verification $verifyExe @('--screenshot', ('"{0}"' -f $dir))
             if ($code -ne 0) { throw "截图渲染失败 (ExitCode=$code)，请检查 $dir\screenshot_error.txt" }
             Add-Type -AssemblyName System.Drawing
-            foreach ($name in '01_overview_presets.png','02_running_processes.png','03_background_ecore.png','04_security_settings.png') {
+            foreach ($name in '01_overview_presets.png','02_running_processes.png','03_background_ecore.png','04_security_settings.png','05_tray_hover_popup.png','06_titlebar_close_hover.png') {
                 $file = Get-Item -LiteralPath (Join-Path $dir $name)
                 if ($file.LastWriteTimeUtc -lt $started -or $file.Length -eq 0) { throw "未生成新截图 $name" }
                 $image = [System.Drawing.Image]::FromFile($file.FullName)
                 try {
+                    $minWidth, $minHeight = 920, 610
+                    if ($name -in '05_tray_hover_popup.png','06_titlebar_close_hover.png') { $minWidth, $minHeight = 280, 280 }
                     if ($image.RawFormat.Guid -ne [Drawing.Imaging.ImageFormat]::Png.Guid -or
-                        $image.Width -lt 920 -or $image.Height -lt 610) { throw "截图格式或尺寸异常 $name" }
+                        $image.Width -lt $minWidth -or $image.Height -lt $minHeight) { throw "截图格式或尺寸异常 $name" }
                     Write-Host "$name $($image.Width)x$($image.Height) ($($file.Length) bytes)"
                 }
                 finally { $image.Dispose() }

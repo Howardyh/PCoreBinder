@@ -5,6 +5,10 @@ using System.IO;
 using System.Security.Principal;
 using System.Threading;
 using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using System.Windows.Media;
+using System.Windows.Shell;
 
 namespace PCoreBinder
 {
@@ -158,9 +162,6 @@ namespace PCoreBinder
                 app.ShutdownMode = ShutdownMode.OnExplicitShutdown;
 
                 MainWindow win = new MainWindow(topology, guard, cfg, monitor, null, true, true);
-                win.ShowActivated = false;
-                win.ShowInTaskbar = false;
-                win.Show();
 
                 List<RunningProcessInfo> demoProcs = new List<RunningProcessInfo>();
                 demoProcs.Add(new RunningProcessInfo { Pid = 18420, BaseName = "cs2", ProcessName = "cs2.exe", WindowTitle = "Counter-Strike 2", HasVisibleWindow = true, Kind = AffinityKind.PCoreOnly, StatusText = "仅大核", IsPreset = true });
@@ -176,6 +177,9 @@ namespace PCoreBinder
                 win.CaptureTabScreenshot(1, Path.Combine(outDir, "02_running_processes.png"));
                 win.CaptureTabScreenshot(2, Path.Combine(outDir, "03_background_ecore.png"));
                 win.CaptureTabScreenshot(3, Path.Combine(outDir, "04_security_settings.png"));
+                TrayHoverPopup.CaptureDemoScreenshot(Path.Combine(outDir, "05_tray_hover_popup.png"), true,
+                    PowerPlanService.GetActivePowerPlan(), new List<string> { "反恐精英 2 (cs2.exe)", "eldenring.exe" });
+                win.CaptureCloseHoverPreview(Path.Combine(outDir, "06_titlebar_close_hover.png"));
 
                 win.ForceExit = true;
                 win.Close();
@@ -357,7 +361,13 @@ namespace PCoreBinder
                 }
                 TestCircuit(selfPid, before.InstanceKey, log);
                 TestMonitor(log);
+                TestPowerPlan(log);
+                TestEffectivePCoreLabels(topo, log);
+                TestTrayPlacement(log);
+                TestTrayIconRect(log);
+                TestHoverCandidates(log);
                 TestBadge(log);
+                TestCaptionButtons(log);
             }
             catch (Exception ex)
             {
@@ -442,11 +452,16 @@ namespace PCoreBinder
             internal string LastName;
             internal ulong? MaskAfterHardWrite;
             internal bool FailSoftWrite;
+            internal int DeniedPid;
 
             internal override ApplyResult Inspect(int pid, string name, bool readCpuSets)
             {
                 LastName = name;
+                if (pid == DeniedPid && CircuitBrokenCount != 0)
+                    return new ApplyResult { Status = ApplyStatus.CircuitBroken };
                 Reads[pid]++;
+                if (pid == DeniedPid)
+                    return Win32Failure(new ApplyResult(), pid, "模拟悬浮回读", NativeMethods.ERROR_ACCESS_DENIED, true);
                 return new ApplyResult { InstanceKey = BuildInstanceKey(pid, Created), PreviousMask = Masks[pid],
                     PreviousCpuSetIds = readCpuSets ? Sets[pid] : null, Status = ApplyStatus.Success };
             }
@@ -476,13 +491,229 @@ namespace PCoreBinder
             }
         }
 
-        private static void TestMonitor(Action<string> log)
+        private static void TestPowerPlan(Action<string> log)
         {
-            CpuTopologyService topology = new CpuTopologyService(new List<CoreInfo> {
+            PowerPlanInfo plan = PowerPlanService.GetActivePowerPlan();
+            Check(plan.SchemeGuid != Guid.Empty && !string.IsNullOrWhiteSpace(plan.FriendlyName),
+                "无法读取系统当前电源计划");
+            PowerPlanInfo balanced = PowerPlanService.ResolvePlanMeta(new Guid("381b4222-f694-41f0-9685-ff5bb260df2e"), null);
+            PowerPlanInfo high = PowerPlanService.ResolvePlanMeta(new Guid("8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c"), " ");
+            PowerPlanInfo ultimate = PowerPlanService.ResolvePlanMeta(new Guid("e9a42b02-d5df-448d-aa00-03f14749eb61"), "");
+            PowerPlanInfo saver = PowerPlanService.ResolvePlanMeta(new Guid("a1841308-3541-4fab-bc81-f71556f20b4a"), null);
+            Check(balanced.FriendlyName == "平衡" && balanced.BadgeKind == "accent" &&
+                high.FriendlyName == "高性能" && high.BadgeKind == "accent" &&
+                ultimate.FriendlyName == "卓越性能" && ultimate.BadgeKind == "pcore" &&
+                saver.FriendlyName == "节能" && saver.BadgeKind == "shield", "标准计划名称或徽章兜底错误");
+            Guid oem = Guid.NewGuid();
+            Check(PowerPlanService.ResolvePlanMeta(oem, "OEM ultimate").BadgeKind == "pcore" &&
+                PowerPlanService.ResolvePlanMeta(oem, "卓越模式").BadgeKind == "pcore" &&
+                PowerPlanService.ResolvePlanMeta(oem, "OEM SAVER").BadgeKind == "shield" &&
+                PowerPlanService.ResolvePlanMeta(oem, "自定义节能").BadgeKind == "shield" &&
+                PowerPlanService.ResolvePlanMeta(oem, "游戏").BadgeKind == "accent", "自定义电源计划分类错误");
+            log("[PASS] Power Plan: 当前计划只读查询、四种标准名称兜底与自定义徽章分类");
+        }
+
+        private static CpuTopologyService ProbeTopology()
+        {
+            return new CpuTopologyService(new List<CoreInfo> {
                 new CoreInfo { LogicalIndex = 0, CoreIndex = 0, CpuSetId = 10, EfficiencyClass = 1 },
                 new CoreInfo { LogicalIndex = 1, CoreIndex = 0, CpuSetId = 11, EfficiencyClass = 1 },
                 new CoreInfo { LogicalIndex = 2, CoreIndex = 1, CpuSetId = 12, EfficiencyClass = 0 }
             });
+        }
+
+        private static void TestTrayPlacement(Action<string> log)
+        {
+            // 左侧副屏的负坐标，按 125% 缩放后的像素尺寸验证边缘与溢出面板。
+            System.Drawing.Rectangle work = new System.Drawing.Rectangle(-1280, -100, 1280, 720);
+            NativeMethods.POINT anchor = new NativeMethods.POINT { X = -8, Y = 640 };
+            Point at = TrayHoverPopup.CalculatePosition(anchor, 385, 438, work, System.Drawing.Rectangle.Empty);
+            Check(at.X == -385 && at.Y == 182, "托盘定位超出副屏工作区");
+            foreach (int panelTop in new int[] { 400, -80, 170 })
+            {
+                System.Drawing.Rectangle panel = new System.Drawing.Rectangle(-280, panelTop, 240, 210);
+                anchor.X = panel.Left + 10;
+                anchor.Y = panel.Top + 10;
+                at = TrayHoverPopup.CalculatePosition(anchor, 385, 438, work, panel);
+                System.Drawing.Rectangle popup = new System.Drawing.Rectangle((int)at.X, (int)at.Y, 385, 438);
+                Check(work.Contains(popup) && !popup.IntersectsWith(panel), "悬浮卡片遮挡溢出面板或越界");
+            }
+            TrayHoverPopup.HoverCard card = new TrayHoverPopup.HoverCard();
+            card.UpdateContent(true, new PowerPlanInfo { FriendlyName = "平衡", BadgeKind = "accent" },
+                new string[] { "a.exe", "b.exe", "c.exe", "d.exe", "e.exe", "f.exe", "g.exe", "h.exe" });
+            Check(card.FitToHeight(280) < 5 && card.DesiredSize.Height <= 280 &&
+                card.FitToHeight(720) == 5 && card.DesiredSize.Height > 280, "工作区缩放后卡片行数或高度异常");
+            log("[PASS] Tray Placement: 副屏负坐标、面板避让及小工作区行数自适应");
+        }
+
+        private static void TestTrayIconRect(Action<string> log)
+        {
+            NativeMethods.RECT rect = new NativeMethods.RECT { Left = -40, Top = 10, Right = -16, Bottom = 34 };
+            NativeMethods.POINT pt = new NativeMethods.POINT { X = -17, Y = 33 };
+            Check(TrayService.IsPointInRect(pt, rect) &&
+                TrayService.IsPointInRect(new NativeMethods.POINT { X = -40, Y = 10 }, rect), "图标内部误判为离开");
+            pt.X++;
+            Check(!TrayService.IsPointInRect(pt, rect), "右边界应排除");
+            pt.X++;
+            Check(!TrayService.IsPointInRect(pt, rect), "慢移 2px 到相邻图标应立即判外");
+            pt.X = -17;
+            pt.Y++;
+            Check(!TrayService.IsPointInRect(pt, rect), "下边界应排除");
+            Check(!TrayService.ShouldHideWithoutRect(pt, pt, 5000) && TrayService.ShouldHideWithoutRect(pt, pt, 5001) &&
+                TrayService.ShouldHideWithoutRect(new NativeMethods.POINT { X = pt.X + 17, Y = pt.Y }, pt, 1),
+                "无图标矩形时应在超出 16px 或 5 秒时隐藏");
+            log("[PASS] Tray Icon Rect: 左上包含、右下排除，慢移 1 至 2 像素即判离开");
+        }
+
+        private static void TestHoverCandidates(Action<string> log)
+        {
+            CpuTopologyService topology = ProbeTopology();
+            ProbeGuard guard = new ProbeGuard();
+            AppConfig cfg = new AppConfig { BindDelaySeconds = 0 };
+            PresetItem preset = new PresetItem { ProcessName = "game.exe" };
+            cfg.Presets.Add(preset);
+            ProcessMonitorService monitor = new ProcessMonitorService(topology, guard, cfg);
+            ProcessMonitorService.ProcessIndex index = new ProcessMonitorService.ProcessIndex();
+            index.Live.Add(1);
+            index.ByName["game"] = new List<int> { 1 };
+            guard.Masks[1] = topology.PCoreMask;
+            monitor.RunMonitorCycle(index);
+            Check(monitor.ActiveBoundGameCount == 0 && monitor.GetEffectivePCoreProcessLabels().Contains("game.exe"),
+                "自动 AlreadyBound 测试前提失败");
+            int reads = guard.Reads[1];
+            preset.Enabled = false;
+            Check(monitor.GetEffectivePCoreProcessLabels().Count == 0 && guard.Reads[1] == reads, "停用预设仍回读");
+            cfg.Presets.Clear();
+            Check(monitor.GetEffectivePCoreProcessLabels().Count == 0 && guard.Reads[1] == reads, "删除预设仍回读");
+            cfg.Presets.Add(new PresetItem { ProcessName = "GAME.EXE" });
+            cfg.AutoMonitorEnabled = false;
+            Check(monitor.GetEffectivePCoreProcessLabels().Count == 0 && guard.Reads[1] == reads, "暂停后仍回读自动项");
+            cfg.AutoMonitorEnabled = true;
+            monitor.RunMonitorCycle(index);
+            Check(monitor.GetEffectivePCoreProcessLabels().Contains("game.exe") && guard.Writes[1] == 0,
+                "重新启用应恢复显示且不重复写入");
+            cfg.Presets.Clear();
+            Check(monitor.BindProcessToPCores(1, "game.exe").Status == ApplyStatus.AlreadyBound, "手动绑定测试前提失败");
+            cfg.Presets.Add(new PresetItem { ProcessName = "game.exe" });
+            monitor.RunMonitorCycle(index);
+            cfg.AutoMonitorEnabled = false;
+            Check(monitor.GetEffectivePCoreProcessLabels().Contains("game.exe"), "自动 AlreadyBound 覆盖了手动标记");
+            Check(monitor.BindProcessToPCores(2, "other.exe").Status == ApplyStatus.Success, "手动快照测试前提失败");
+            cfg.Presets.Clear();
+            List<string> labels = monitor.GetEffectivePCoreProcessLabels();
+            Check(labels.Contains("game.exe") && labels.Contains("other.exe"), "暂停后应保留手动项与已有快照");
+            log("[PASS] Tray Rules: 停用、删除及暂停的自动无快照项零回读，重新启用及手动保留正常");
+
+            guard.Created++;
+            reads = guard.Reads[1];
+            Check(monitor.GetEffectivePCoreProcessLabels().Count == 0 && guard.Reads[1] == reads + 1,
+                "同名 PID 复用应仅校验一次且不展示");
+            int trackedReads = guard.Reads[2];
+            Check(monitor.GetEffectivePCoreProcessLabels().Count == 0 && guard.Reads[1] == reads + 1 &&
+                guard.Reads[2] == trackedReads + 1 && monitor.ActiveBoundGameCount == 1,
+                "复用后仍回读旧手动实例或误删还原快照");
+            log("[PASS] Tray PID Reuse: 无快照手动实例失配后停止访问，已有快照不变");
+
+            guard.DeniedPid = 2;
+            int logs = monitor.Logs.Count;
+            Check(monitor.GetEffectivePCoreProcessLabels().Count == 0 && monitor.Logs.Count == logs + 1 &&
+                monitor.Logs[0].Level == LogLevel.Shield && monitor.Logs[0].Message.Contains("错误码 5"),
+                "悬浮首次熔断缺少保护日志");
+            reads = guard.Reads[2];
+            Check(monitor.GetEffectivePCoreProcessLabels().Count == 0 && monitor.Logs.Count == logs + 1 &&
+                guard.Reads[2] == reads, "熔断后重复记录或重新访问目标");
+            log("[PASS] Tray Access Denied: 首次错误 5 写保护日志，后续熔断不重复记录");
+        }
+
+        private static void TestEffectivePCoreLabels(CpuTopologyService topology, Action<string> log)
+        {
+            ProbeGuard guard = new ProbeGuard();
+            AppConfig cfg = new AppConfig { BindDelaySeconds = 0 };
+            ProcessMonitorService monitor = new ProcessMonitorService(topology, guard, cfg);
+            guard.Masks[1] = topology.PCoreMask;
+            Check(monitor.BindProcessToPCores(1, "eldenring.exe").Status == ApplyStatus.AlreadyBound &&
+                monitor.ActiveBoundGameCount == 0 && monitor.GetEffectivePCoreProcessLabels().Contains("eldenring.exe"),
+                "无预设的手动 AlreadyBound 未显示");
+            Check(Applied(monitor.RestoreProcessToAllCores(1, "eldenring.exe")), "手动还原全核失败");
+            int reads = guard.Reads[1];
+            Check(monitor.GetEffectivePCoreProcessLabels().Count == 0 && guard.Reads[1] == reads,
+                "手动还原全核后仍回读目标");
+
+            // 固定的混合拓扑保证在同构宿主上也能验证全核、小核与物理主线程的差异。
+            topology = ProbeTopology();
+            guard = new ProbeGuard();
+            monitor = new ProcessMonitorService(topology, guard, cfg);
+            PresetItem preset = new PresetItem { ProcessName = "cs2.exe", DisplayName = "反恐精英 2" };
+            cfg.Presets.Add(preset);
+            ProcessMonitorService.ProcessIndex index = new ProcessMonitorService.ProcessIndex { ForegroundPid = 3 };
+            index.Live.UnionWith(new int[] { 1, 2 });
+            index.ByName["cs2"] = new List<int> { 1, 2 };
+            guard.Masks[2] = topology.PCoreMask;
+            monitor.RunMonitorCycle(index);
+            int first = guard.Reads[1], second = guard.Reads[2];
+            List<string> labels = monitor.GetEffectivePCoreProcessLabels();
+            Check(labels.Count == 1 && labels[0] == "反恐精英 2 (cs2.exe)" &&
+                guard.Reads[1] == first + 1 && guard.Reads[2] == second + 1 &&
+                guard.Writes[1] == 1 && guard.Writes[2] == 0, "同名去重、每 PID 一次只读校验或标签错误");
+            guard.Masks[1] = topology.AllCoreMask;
+            foreach (string display in new string[] { "CS2", " Cs2.EXE ", "" })
+            {
+                preset.DisplayName = display;
+                labels = monitor.GetEffectivePCoreProcessLabels();
+                Check(labels.Count == 1 && labels[0] == "cs2.exe", "预设 AlreadyBound 遗漏或标签重复括号");
+            }
+            guard.Masks[2] = topology.AllCoreMask;
+            Check(monitor.GetEffectivePCoreProcessLabels().Count == 0, "外部改回全核后仍显示");
+            guard.Masks[1] = topology.PCorePrimaryMask;
+            Check(monitor.GetEffectivePCoreProcessLabels().Count == 1, "未识别物理大核");
+            guard.Created++;
+            Check(monitor.GetEffectivePCoreProcessLabels().Count == 0 && monitor.ActiveBoundGameCount == 1,
+                "PID 复用后误报或预览改变了还原快照");
+            monitor.IsDemoMode = true;
+            reads = guard.Reads[1] + guard.Reads[2];
+            Check(monitor.GetEffectivePCoreProcessLabels().Contains("cs2.exe") &&
+                guard.Reads[1] + guard.Reads[2] == reads, "演示模式应只读取预设状态");
+            log("[PASS] Tray Labels: 预设与手动 AlreadyBound、同名去重、外部调整、还原和 PID 复用");
+
+            guard = new ProbeGuard();
+            cfg = new AppConfig { UseSoftCpuSets = true };
+            monitor = new ProcessMonitorService(topology, guard, cfg);
+            cfg.BackgroundRules.Add(new BackgroundRuleItem { ProcessName = "helper.exe" });
+            index.ByName["helper"] = new List<int> { 2 };
+            Check(monitor.ProcessBackgroundRules(index, true, false) == 1, "小核测试快照建立失败");
+            Check(monitor.BindProcessToPCores(1, "eldenring.exe").Status == ApplyStatus.Success, "手动软引导失败");
+            cfg.UseSoftCpuSets = false;
+            reads = guard.Reads[2];
+            Check(monitor.GetEffectivePCoreProcessLabels().Contains("eldenring.exe"), "未按原绑定模式回读软引导");
+            guard.Sets[1] = topology.PCorePrimaryCpuSetIds;
+            Check(monitor.GetEffectivePCoreProcessLabels().Count == 1, "软引导未识别物理大核");
+            guard.Masks[1] = 2;
+            Check(monitor.GetEffectivePCoreProcessLabels().Count == 0, "硬掩码与实际 CPU Sets 冲突时误报");
+            guard.Masks[1] = topology.AllCoreMask;
+            guard.Sets[1] = new uint[0];
+            Check(monitor.GetEffectivePCoreProcessLabels().Count == 0 && guard.Reads[2] == reads,
+                "CPU Sets 已清空仍显示，或预览访问了小核目标");
+            guard = new ProbeGuard();
+            cfg.UseSoftCpuSets = true;
+            cfg.AutoMonitorEnabled = false;
+            monitor = new ProcessMonitorService(topology, guard, cfg);
+            guard.Sets[1] = topology.PCoreCpuSetIds;
+            Check(monitor.BindProcessToPCores(1, "helper.exe").Status == ApplyStatus.AlreadyBound,
+                "软引导 AlreadyBound 测试前提失败");
+            cfg.UseSoftCpuSets = false;
+            Check(monitor.GetEffectivePCoreProcessLabels().Contains("helper.exe"), "无快照时丢失原软引导策略");
+            reads = guard.Reads[1];
+            index.ByName.Clear();
+            index.ByName["other"] = new List<int> { 1 };
+            monitor.RunMonitorCycle(index);
+            Check(monitor.GetEffectivePCoreProcessLabels().Count == 0 && guard.Reads[1] == reads,
+                "无快照 PID 已改属其他映像，不能再访问原目标");
+            log("[PASS] Tray CPU Sets: 只回读大核候选，校验实际集合、硬掩码交集与外部清空");
+        }
+
+        private static void TestMonitor(Action<string> log)
+        {
+            CpuTopologyService topology = ProbeTopology();
             uint[] p = topology.PCoreCpuSetIds, primary = topology.PCorePrimaryCpuSetIds, e = topology.ECoreCpuSetIds;
             Check(ProcessMonitorService.ClassifyCpuSets(new uint[] { 11, 10 }, p, primary, e) == AffinityKind.PCoreOnly &&
                 ProcessMonitorService.ClassifyCpuSets(primary, p, primary, e) == AffinityKind.PCorePrimary &&
@@ -700,6 +931,132 @@ namespace PCoreBinder
             Check(badge.Child == label && label.Text == "运行中" && badge.Background != previous,
                 "状态徽章未原地更新");
             log("[PASS] Badge Update: 状态文字与配色原地更新，子控件引用不变");
+        }
+
+        private static Border CaptionBorder(Button button)
+        {
+            button.ApplyTemplate();
+            return (Border)button.Template.FindName("RootBorder", button);
+        }
+
+        private static System.Windows.Shapes.Path CaptionIcon(Button button)
+        {
+            Canvas canvas = (Canvas)button.Content;
+            Check(canvas.Width == 10 && canvas.Height == 10, "标题栏图标尺寸错误");
+            return (System.Windows.Shapes.Path)canvas.Children[0];
+        }
+
+        private static void CheckCaptionColors(Button button, string background, string foreground)
+        {
+            Check(button.Background.ToString() == background && button.Foreground.ToString() == foreground &&
+                CaptionBorder(button).Background == button.Background && CaptionIcon(button).Stroke == button.Foreground,
+                "标题栏按钮或图标配色错误 " + button.ToolTip + " " + button.Background + " / " + button.Foreground);
+        }
+
+        private static void TestCaptionTriggers(Button button, bool close)
+        {
+            Check(button.ReadLocalValue(Control.ForegroundProperty) == DependencyProperty.UnsetValue &&
+                button.ReadLocalValue(Control.BackgroundProperty) == DependencyProperty.UnsetValue,
+                "标题栏按钮本地颜色覆盖样式");
+            // 仅在无 HWND 的测试控件上设置 WPF 的只读输入状态，验证真实 Trigger 和模板绑定。
+            const System.Reflection.BindingFlags flags = System.Reflection.BindingFlags.Static |
+                System.Reflection.BindingFlags.NonPublic;
+            DependencyPropertyKey hover = (DependencyPropertyKey)typeof(UIElement)
+                .GetField("IsMouseOverPropertyKey", flags).GetValue(null);
+            DependencyPropertyKey press = (DependencyPropertyKey)typeof(ButtonBase)
+                .GetField("IsPressedPropertyKey", flags).GetValue(null);
+            try
+            {
+                button.SetValue(hover, true);
+                CheckCaptionColors(button, close ? "#FFC42B1C" : "#0F000000", close ? "#FFFFFFFF" : "#E4000000");
+                button.SetValue(press, true);
+                CheckCaptionColors(button, close ? "#FFB2271A" : "#19000000", close ? "#FFFFFFFF" : "#9E000000");
+                button.ClearValue(hover);
+                CheckCaptionColors(button, close ? "#FFB2271A" : "#19000000", close ? "#FFFFFFFF" : "#9E000000");
+            }
+            finally
+            {
+                button.ClearValue(press);
+                button.ClearValue(hover);
+            }
+        }
+
+        private static void TestCaptionButtons(Action<string> log)
+        {
+            CpuTopologyService topology = new CpuTopologyService();
+            AntiCheatGuard guard = new AntiCheatGuard();
+            AppConfig config = AppConfig.CreateDefault();
+            ProcessMonitorService monitor = new ProcessMonitorService(topology, guard, config);
+            monitor.IsDemoMode = true;
+            using (MainWindow win = new MainWindow(topology, guard, config, monitor, null, false, true))
+            {
+                Border frame = (Border)win.Content;
+                Grid outer = (Grid)frame.Child;
+                Grid bar = (Grid)outer.Children[0];
+                StackPanel right = (StackPanel)bar.Children[1];
+                StackPanel buttons = (StackPanel)((Viewbox)right.Children[1]).Child;
+                WindowChrome chrome = WindowChrome.GetWindowChrome(win);
+                WindowState original = win.WindowState;
+                try
+                {
+                    // 直接排列客户区，不创建窗口句柄，也不启动托盘或巡检。
+                    Size size = new Size(win.Width, win.Height);
+                    frame.Measure(size);
+                    frame.Arrange(new Rect(size));
+                    frame.UpdateLayout();
+                    Check(outer.RowDefinitions[0].Height == new GridLength(36) && bar.ActualHeight == 36 &&
+                        chrome.CaptionHeight == 36 && !chrome.UseAeroCaptionButtons, "标题栏行高或 WindowChrome 配置错误");
+                    string[] tips = { "最小化", "最大化", "关闭" };
+                    CaptionButtonKind[] kinds = { CaptionButtonKind.Minimize, CaptionButtonKind.Maximize, CaptionButtonKind.Close };
+                    Thickness zero = new Thickness(0);
+                    for (int i = 0; i < 3; i++)
+                    {
+                        Button button = (Button)buttons.Children[i];
+                        Border root = CaptionBorder(button);
+                        Point origin = button.TranslatePoint(new Point(), frame);
+                        Point end = button.TranslatePoint(new Point(button.ActualWidth, button.ActualHeight), frame);
+                        Check(button.Width == 46 && button.Height == 36 && button.Margin == zero &&
+                            button.Padding == zero && button.BorderThickness == zero && !button.Focusable &&
+                            button.UseLayoutRounding && button.SnapsToDevicePixels && WindowChrome.GetIsHitTestVisibleInChrome(button) &&
+                            root.Width == 46 && root.Height == 36 && root.UseLayoutRounding && root.SnapsToDevicePixels &&
+                            root.BorderThickness == zero && (origin - new Point(size.Width - 138 + i * 46, 0)).Length < 0.001 &&
+                            (end - origin - new Vector(46, 36)).Length < 0.001 &&
+                            object.Equals(button.ToolTip, tips[i]), "标题栏按钮尺寸、贴边或提示错误 " + tips[i] + " " + origin);
+                        CornerRadius radius = i == 2 ? new CornerRadius(0, 8, 0, 0) : new CornerRadius(0);
+                        Check(root.CornerRadius == radius, "普通窗口按钮圆角错误");
+                        CheckCaptionColors(button, Brushes.Transparent.ToString(), "#E4000000");
+                        TestCaptionTriggers(button, i == 2);
+                        WinUiControls.UpdateCaptionButtonVisual(button, kinds[i], radius, false);
+                        CheckCaptionColors(button, Brushes.Transparent.ToString(), "#60000000");
+                        TestCaptionTriggers(button, i == 2);
+                        CheckCaptionColors(button, Brushes.Transparent.ToString(), "#60000000");
+                        WinUiControls.UpdateCaptionButtonVisual(button, kinds[i], radius, true);
+                        CheckCaptionColors(button, Brushes.Transparent.ToString(), "#E4000000");
+                    }
+
+                    Button max = (Button)buttons.Children[1];
+                    Button close = (Button)buttons.Children[2];
+                    Check(CaptionIcon(max).Data is RectangleGeometry, "最大化图标错误");
+                    max.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    win.UpdateWindowChromeState();
+                    Check(win.WindowState == WindowState.Maximized && frame.CornerRadius == new CornerRadius(0) &&
+                        CaptionBorder(close).CornerRadius == new CornerRadius(0) && object.Equals(max.ToolTip, "向下还原") &&
+                        CaptionIcon(max).Data is GeometryGroup && ((GeometryGroup)CaptionIcon(max).Data).Children.Count == 2,
+                        "最大化后还原图标、提示或直角错误");
+                    max.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    win.UpdateWindowChromeState();
+                    Check(win.WindowState == WindowState.Normal && frame.Margin == zero && frame.CornerRadius == new CornerRadius(8) &&
+                        CaptionBorder(close).CornerRadius == new CornerRadius(0, 8, 0, 0) && object.Equals(max.ToolTip, "最大化") &&
+                        CaptionIcon(max).Data is RectangleGeometry, "还原后最大化图标、提示或圆角错误");
+                }
+                finally
+                {
+                    win.WindowState = original;
+                    win.UpdateWindowChromeState();
+                    win.Close();
+                }
+            }
+            log("[PASS] Caption Buttons: 46×36 贴边、窗口状态和圆角、矢量图标、焦点及悬停/按下配色");
         }
     }
 }

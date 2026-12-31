@@ -2,7 +2,6 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
-using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
@@ -27,7 +26,11 @@ namespace PCoreBinder
         private readonly bool _isDemoMode;
 
         private Border _rootFrame;
-        private StackPanel _titleRightPanel;
+        private Border _windowOutline;
+        private Button _minCaptionBtn;
+        private Button _maxCaptionBtn;
+        private Button _closeCaptionBtn;
+        private bool _dwmRoundCornersApplied;
         private Border[] _navItems;
         private Grid[] _pages;
         private int _currentTab;
@@ -84,6 +87,7 @@ namespace PCoreBinder
 
             InitializeWindowShell();
             BuildLayout();
+            UpdateWindowChromeState();
 
             if (!_isDemoMode)
             {
@@ -91,6 +95,7 @@ namespace PCoreBinder
                 _monitor.StateUpdated += OnMonitorStateUpdated;
                 _monitor.SilentOrBalloonNotify += OnMonitorNotify;
                 _tray = new TrayService(_config.AutoMonitorEnabled);
+                _tray.HoverSnapshotProvider = BuildTrayHoverSnapshot;
                 _tray.ShowRequested += ShowFromTray;
                 _tray.ToggleAutoMonitorRequested += delegate
                 {
@@ -147,35 +152,57 @@ namespace PCoreBinder
             }
 
             WindowChrome chrome = new WindowChrome();
-            chrome.CaptionHeight = 42;
+            chrome.CaptionHeight = 36;
             chrome.GlassFrameThickness = new Thickness(-1);
             chrome.CornerRadius = new CornerRadius(8);
             chrome.ResizeBorderThickness = new Thickness(6);
-            chrome.UseAeroCaptionButtons = !_isDemoMode;
+            chrome.UseAeroCaptionButtons = false;
             WindowChrome.SetWindowChrome(this, chrome);
-            Loaded += delegate { UpdateCaptionButtonsInset(); };
-            ContentRendered += delegate { UpdateCaptionButtonsInset(); };
-            SizeChanged += delegate { UpdateCaptionButtonsInset(); };
+            StateChanged += delegate { UpdateWindowChromeState(); };
+            DpiChanged += delegate { UpdateWindowChromeState(); };
+            Activated += delegate { UpdateWindowChromeState(); };
+            Deactivated += delegate { UpdateWindowChromeState(); };
+            SizeChanged += delegate { if (WindowState == WindowState.Maximized) UpdateWindowChromeState(); };
+            LocationChanged += delegate { if (WindowState == WindowState.Maximized) UpdateWindowChromeState(); };
+            PreviewKeyDown += delegate(object sender, KeyEventArgs e)
+            {
+                if (e.Key == Key.System && e.SystemKey == Key.F4)
+                {
+                    e.Handled = true;
+                    Close();
+                }
+            };
         }
 
         protected override void OnSourceInitialized(EventArgs e)
         {
             base.OnSourceInitialized(e);
+            IntPtr hwnd = new WindowInteropHelper(this).Handle;
+            if (hwnd == IntPtr.Zero) return;
+            HwndSource source = HwndSource.FromHwnd(hwnd);
+            if (source != null)
+            {
+                source.AddHook(WndProc);
+                if (source.CompositionTarget != null) source.CompositionTarget.BackgroundColor = Colors.Transparent;
+            }
+
+            long style = NativeMethods.GetWindowLongPtr(hwnd, NativeMethods.GWL_STYLE).ToInt64();
+            if ((style & NativeMethods.WS_SYSMENU) != 0)
+            {
+                NativeMethods.SetWindowLongPtr(hwnd, NativeMethods.GWL_STYLE, new IntPtr(style & ~NativeMethods.WS_SYSMENU));
+                NativeMethods.SetWindowPos(hwnd, IntPtr.Zero, 0, 0, 0, 0,
+                    NativeMethods.SWP_FRAMECHANGED | NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE |
+                    NativeMethods.SWP_NOZORDER | NativeMethods.SWP_NOACTIVATE);
+            }
+
             try
             {
-                WindowInteropHelper helper = new WindowInteropHelper(this);
-                IntPtr hwnd = helper.Handle;
-                HwndSource source = HwndSource.FromHwnd(hwnd);
-                if (source != null && source.CompositionTarget != null)
-                {
-                    source.CompositionTarget.BackgroundColor = Colors.Transparent;
-                }
-
                 int dark = 0;
                 NativeMethods.DwmSetWindowAttribute(hwnd, NativeMethods.DWMWA_USE_IMMERSIVE_DARK_MODE, ref dark, sizeof(int));
 
                 int round = NativeMethods.DWMWCP_ROUND;
-                NativeMethods.DwmSetWindowAttribute(hwnd, NativeMethods.DWMWA_WINDOW_CORNER_PREFERENCE, ref round, sizeof(int));
+                _dwmRoundCornersApplied = NativeMethods.DwmSetWindowAttribute(hwnd,
+                    NativeMethods.DWMWA_WINDOW_CORNER_PREFERENCE, ref round, sizeof(int)) == 0;
 
                 int mica = NativeMethods.DWMSBT_MAINWINDOW;
                 int hr = NativeMethods.DwmSetWindowAttribute(hwnd, NativeMethods.DWMWA_SYSTEMBACKDROP_TYPE, ref mica, sizeof(int));
@@ -183,7 +210,6 @@ namespace PCoreBinder
                 {
                     _rootFrame.Background = WinUiControls.BgFallback;
                 }
-                UpdateCaptionButtonsInset();
             }
             catch
             {
@@ -192,64 +218,75 @@ namespace PCoreBinder
                     _rootFrame.Background = WinUiControls.BgFallback;
                 }
             }
+            UpdateWindowChromeState();
         }
 
-        private void UpdateCaptionButtonsInset()
+        private IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
         {
-            if (_isDemoMode || _titleRightPanel == null)
+            if (msg != NativeMethods.WM_NCHITTEST || hwnd == IntPtr.Zero || !IsVisible ||
+                WindowState == WindowState.Minimized || ActualWidth <= 0 || ActualHeight <= 0)
+                return IntPtr.Zero;
+
+            HwndSource source = PresentationSource.FromVisual(this) as HwndSource;
+            if (source == null || source.IsDisposed || source.CompositionTarget == null) return IntPtr.Zero;
+
+            // 副屏可以位于主屏左侧或上方。只让按钮矩形覆盖六像素的缩放热区。
+            Point screen = new Point((short)(lParam.ToInt64() & 0xFFFF),
+                (short)((lParam.ToInt64() >> 16) & 0xFFFF));
+            Point point = PointFromScreen(screen);
+            if (IsOverCaptionButton(_minCaptionBtn, point) || IsOverCaptionButton(_maxCaptionBtn, point) ||
+                IsOverCaptionButton(_closeCaptionBtn, point))
             {
-                return;
+                handled = true;
+                return new IntPtr(NativeMethods.HTCLIENT);
             }
-            double rightInset = 156.0;
-            double topInset = 5.0;
-            try
+            return IntPtr.Zero;
+        }
+
+        private bool IsOverCaptionButton(Button button, Point point)
+        {
+            if (button == null || !button.IsVisible || button.ActualWidth <= 0 || button.ActualHeight <= 0 ||
+                !IsAncestorOf(button)) return false;
+            Point local = TranslatePoint(point, button);
+            return local.X >= 0 && local.X < button.ActualWidth && local.Y >= 0 && local.Y < button.ActualHeight;
+        }
+
+        private Thickness GetMaximizedMargin()
+        {
+            HwndSource source = PresentationSource.FromVisual(this) as HwndSource;
+            if (source == null || source.IsDisposed || source.CompositionTarget == null) return new Thickness(0);
+            IntPtr hwnd = source.Handle;
+            NativeMethods.RECT bounds;
+            if (hwnd == IntPtr.Zero || !NativeMethods.GetWindowRect(hwnd, out bounds)) return new Thickness(0);
+
+            System.Drawing.Rectangle work = System.Windows.Forms.Screen.FromHandle(hwnd).WorkingArea;
+            Matrix fromDevice = source.CompositionTarget.TransformFromDevice;
+            Vector topLeft = fromDevice.Transform(new Vector(work.Left - bounds.Left, work.Top - bounds.Top));
+            Vector bottomRight = fromDevice.Transform(new Vector(bounds.Right - work.Right, bounds.Bottom - work.Bottom));
+            return new Thickness(Math.Max(0, topLeft.X), Math.Max(0, topLeft.Y),
+                Math.Max(0, bottomRight.X), Math.Max(0, bottomRight.Y));
+        }
+
+        internal void UpdateWindowChromeState()
+        {
+            if (_rootFrame == null || _closeCaptionBtn == null || WindowState == WindowState.Minimized) return;
+            bool maximized = WindowState == WindowState.Maximized;
+            _rootFrame.Margin = maximized ? GetMaximizedMargin() : new Thickness(0);
+            _rootFrame.CornerRadius = new CornerRadius(maximized ? 0 : 8);
+            if (_windowOutline != null)
             {
-                WindowInteropHelper helper = new WindowInteropHelper(this);
-                IntPtr hwnd = helper.Handle;
-                if (hwnd != IntPtr.Zero)
-                {
-                    NativeMethods.RECT rc;
-                    int hr = NativeMethods.DwmGetWindowAttribute(
-                        hwnd,
-                        NativeMethods.DWMWA_CAPTION_BUTTON_BOUNDS,
-                        out rc,
-                        Marshal.SizeOf(typeof(NativeMethods.RECT)));
-                    if (hr == 0 && rc.Right > rc.Left)
-                    {
-                        double pixelWidth = (double)(rc.Right - rc.Left);
-                        double pixelHeight = (double)(rc.Bottom - rc.Top);
-                        PresentationSource ps = PresentationSource.FromVisual(this);
-                        double scaleX = 1.0;
-                        double scaleY = 1.0;
-                        if (ps != null && ps.CompositionTarget != null)
-                        {
-                            if (ps.CompositionTarget.TransformToDevice.M11 > 0.0)
-                            {
-                                scaleX = ps.CompositionTarget.TransformToDevice.M11;
-                            }
-                            if (ps.CompositionTarget.TransformToDevice.M22 > 0.0)
-                            {
-                                scaleY = ps.CompositionTarget.TransformToDevice.M22;
-                            }
-                        }
-                        double dipWidth = pixelWidth / scaleX;
-                        if (dipWidth >= 80.0 && dipWidth <= 320.0)
-                        {
-                            rightInset = Math.Max(154.0, Math.Ceiling(dipWidth) + 14.0);
-                        }
-                        double dipHeight = pixelHeight / scaleY;
-                        if (dipHeight >= 22.0 && dipHeight <= 42.0)
-                        {
-                            double badgeH = _titleRightPanel.ActualHeight > 0.0 ? _titleRightPanel.ActualHeight : 22.0;
-                            topInset = Math.Max(3.0, Math.Round((dipHeight - badgeH) / 2.0));
-                        }
-                    }
-                }
+                _windowOutline.Visibility = maximized ? Visibility.Collapsed : Visibility.Visible;
+                _windowOutline.BorderThickness = new Thickness(1.0 / VisualTreeHelper.GetDpi(this).DpiScaleX);
             }
-            catch
-            {
-            }
-            _titleRightPanel.Margin = new Thickness(0, topInset, rightInset, 0);
+
+            bool active = _isDemoMode || IsActive;
+            CornerRadius square = new CornerRadius(0);
+            CornerRadius closeRadius = maximized || (!_isDemoMode && _dwmRoundCornersApplied)
+                ? square : new CornerRadius(0, 8, 0, 0);
+            WinUiControls.UpdateCaptionButtonVisual(_minCaptionBtn, CaptionButtonKind.Minimize, square, active);
+            WinUiControls.UpdateCaptionButtonVisual(_maxCaptionBtn,
+                maximized ? CaptionButtonKind.Restore : CaptionButtonKind.Maximize, square, active);
+            WinUiControls.UpdateCaptionButtonVisual(_closeCaptionBtn, CaptionButtonKind.Close, closeRadius, active);
         }
 
         protected override void OnClosing(System.ComponentModel.CancelEventArgs e)
@@ -332,12 +369,13 @@ namespace PCoreBinder
             _rootFrame.CornerRadius = new CornerRadius(8);
 
             Grid outer = new Grid();
-            outer.RowDefinitions.Add(new RowDefinition { Height = new GridLength(42) });
+            outer.RowDefinitions.Add(new RowDefinition { Height = new GridLength(36) });
             outer.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
 
             // 顶部沉浸式标题栏
             UIElement titleBar = BuildTitleBar();
             Grid.SetRow(titleBar, 0);
+            Panel.SetZIndex(titleBar, 1);
             outer.Children.Add(titleBar);
 
             // 下部 NavigationView 分栏
@@ -376,6 +414,19 @@ namespace PCoreBinder
             Grid.SetRow(body, 1);
             outer.Children.Add(body);
 
+            // 描边叠在客户区上、标题按钮下，不参与内容内缩。离屏由截图绘制一次描边。
+            if (!_isDemoMode)
+            {
+                _windowOutline = new Border
+                {
+                    BorderBrush = WinUiControls.BrushFromHex("#22000000"),
+                    CornerRadius = new CornerRadius(8),
+                    IsHitTestVisible = false
+                };
+                Grid.SetRowSpan(_windowOutline, 2);
+                outer.Children.Add(_windowOutline);
+            }
+
             _rootFrame.Child = outer;
             Content = _rootFrame;
         }
@@ -392,7 +443,8 @@ namespace PCoreBinder
             left.VerticalAlignment = VerticalAlignment.Center;
             left.Margin = new Thickness(14, 0, 0, 0);
 
-            UIElement logo = WinUiControls.CreateLogoImage(20);
+            FrameworkElement logo = (FrameworkElement)WinUiControls.CreateLogoImage(20);
+            logo.VerticalAlignment = VerticalAlignment.Center;
             left.Children.Add(logo);
 
             TextBlock title = new TextBlock();
@@ -405,7 +457,8 @@ namespace PCoreBinder
             title.Margin = new Thickness(10, 0, 8, 0);
             left.Children.Add(title);
 
-            Border verBadge = WinUiControls.CreateBadge("v1.0 · Fluent", "accent");
+            Border verBadge = WinUiControls.CreateBadge("v1.1 · Fluent", "accent");
+            verBadge.VerticalAlignment = VerticalAlignment.Center;
             verBadge.Padding = new Thickness(6, 1.5, 6, 1.5);
             left.Children.Add(verBadge);
 
@@ -414,39 +467,36 @@ namespace PCoreBinder
 
             StackPanel right = new StackPanel();
             right.Orientation = Orientation.Horizontal;
-            right.VerticalAlignment = VerticalAlignment.Top;
-            if (!_isDemoMode)
-            {
-                right.Margin = new Thickness(0, 5, 156, 0);
-            }
-            WindowChrome.SetIsHitTestVisibleInChrome(right, true);
-            _titleRightPanel = right;
+            right.VerticalAlignment = VerticalAlignment.Center;
+            right.HorizontalAlignment = HorizontalAlignment.Right;
+            right.SnapsToDevicePixels = true;
 
             Border permBadge = WinUiControls.CreateBadge(_isDemoMode ? "演示数据" : (_isAdmin ? "管理员模式" : "标准模式"),
                 _isDemoMode ? "accent" : (_isAdmin ? "pcore" : "waiting"));
-            permBadge.Margin = _isDemoMode ? new Thickness(0, 5, 10, 0) : new Thickness(0);
+            permBadge.VerticalAlignment = VerticalAlignment.Center;
+            permBadge.Margin = new Thickness(0, 0, 12, 0);
+            WindowChrome.SetIsHitTestVisibleInChrome(permBadge, true);
             permBadge.ToolTip = _isAdmin ? "已获管理员权限，可管理大部分用户态游戏进程" : "标准用户权限；如需管理管理员运行的游戏，请以管理员身份运行 PCoreBinder.exe";
             right.Children.Add(permBadge);
 
-            // 离屏渲染截图不捕捉 DWM 系统按钮，因此仅演示截图模式保留自绘按钮；
-            // 正常运行时直接交由 Windows 11 原生 DWM 绘制，避免双套图标重叠并支持 Snap Layouts。
-            if (_isDemoMode)
+            _minCaptionBtn = WinUiControls.CreateCaptionButton(CaptionButtonKind.Minimize, new CornerRadius(0));
+            _maxCaptionBtn = WinUiControls.CreateCaptionButton(CaptionButtonKind.Maximize, new CornerRadius(0));
+            _closeCaptionBtn = WinUiControls.CreateCaptionButton(CaptionButtonKind.Close, new CornerRadius(0, 8, 0, 0));
+            WindowChrome.SetIsHitTestVisibleInChrome(_minCaptionBtn, true);
+            WindowChrome.SetIsHitTestVisibleInChrome(_maxCaptionBtn, true);
+            WindowChrome.SetIsHitTestVisibleInChrome(_closeCaptionBtn, true);
+            _minCaptionBtn.Click += delegate { WindowState = WindowState.Minimized; };
+            _maxCaptionBtn.Click += delegate
             {
-                Button minBtn = WinUiControls.CreateIconOnlyButton("\uE921", "最小化", false);
-                minBtn.Click += delegate { WindowState = WindowState.Minimized; };
-                right.Children.Add(minBtn);
-
-                Button maxBtn = WinUiControls.CreateIconOnlyButton("\uE922", "最大化 / 还原", false);
-                maxBtn.Click += delegate
-                {
-                    WindowState = (WindowState == WindowState.Maximized) ? WindowState.Normal : WindowState.Maximized;
-                };
-                right.Children.Add(maxBtn);
-
-                Button closeBtn = WinUiControls.CreateIconOnlyButton("\uE8BB", "关闭至系统托盘常驻", true);
-                closeBtn.Click += delegate { Close(); };
-                right.Children.Add(closeBtn);
-            }
+                WindowState = WindowState == WindowState.Maximized ? WindowState.Normal : WindowState.Maximized;
+            };
+            _closeCaptionBtn.Click += delegate { Close(); };
+            // 125% 缩放时每键 57.5 物理像素会分别取整，按整组校准后仍恰好占用 138 DIP。
+            StackPanel buttons = new StackPanel { Orientation = Orientation.Horizontal };
+            buttons.Children.Add(_minCaptionBtn);
+            buttons.Children.Add(_maxCaptionBtn);
+            buttons.Children.Add(_closeCaptionBtn);
+            right.Children.Add(new Viewbox { Width = 138, Height = 36, Stretch = Stretch.Fill, Child = buttons });
 
             Grid.SetColumn(right, 1);
             bar.Children.Add(right);
@@ -1230,6 +1280,16 @@ namespace PCoreBinder
             }
         }
 
+        private TrayHoverSnapshot BuildTrayHoverSnapshot()
+        {
+            return new TrayHoverSnapshot
+            {
+                AutoMonitorEnabled = _config.AutoMonitorEnabled,
+                PowerPlan = PowerPlanService.GetActivePowerPlan(),
+                ActivePCoreProcesses = _monitor.GetEffectivePCoreProcessLabels()
+            };
+        }
+
         private void UpdateStatsAndTray()
         {
             int bound = _monitor.ActiveBoundGameCount;
@@ -1255,6 +1315,7 @@ namespace PCoreBinder
             if (_tray != null)
             {
                 _tray.UpdateStatus(_config.AutoMonitorEnabled, bound, demoted);
+                if (_tray.IsPopupVisible) _tray.RefreshVisiblePopup();
             }
         }
 
@@ -2074,40 +2135,97 @@ namespace PCoreBinder
         }
 
         // ==================== 离屏渲染截图工具（用于审美验视与 README 预览图） ====================
+        private void PrepareScreenshotLayout()
+        {
+            if (!IsVisible)
+            {
+                // 不创建桌面窗口，避免截图受当前鼠标位置和系统工作区大小影响。
+                Size size = new Size(Width, Height);
+                _rootFrame.Measure(size);
+                _rootFrame.Arrange(new Rect(size));
+            }
+            _rootFrame.UpdateLayout();
+            Dispatcher.Invoke(DispatcherPriority.Render, new Action(delegate { }));
+        }
+
         public void CaptureTabScreenshot(int tabIndex, string outputPath)
         {
             SwitchTab(tabIndex);
-            UpdateLayout();
-            InvalidateVisual();
-            Dispatcher.Invoke(DispatcherPriority.Render, new Action(delegate { }));
+            PrepareScreenshotLayout();
 
-            int w = (int)Math.Max(1, ActualWidth);
-            int h = (int)Math.Max(1, ActualHeight);
-
+            int w = (int)Math.Max(1, Math.Round(_rootFrame.ActualWidth));
+            int h = (int)Math.Max(1, Math.Round(_rootFrame.ActualHeight));
             DrawingVisual dv = new DrawingVisual();
             using (DrawingContext dc = dv.RenderOpen())
             {
-                // 模拟 Win11 浅色云母 Mica 渐变桌面合成背景，确保离屏截图呈现真实观感
-                LinearGradientBrush micaSim = new LinearGradientBrush(
-                    Color.FromRgb(240, 243, 249),
-                    Color.FromRgb(246, 247, 251),
-                    new Point(0, 0),
-                    new Point(1, 1));
-                dc.DrawRoundedRectangle(micaSim, new Pen(WinUiControls.BrushFromHex("#22000000"), 1), new Rect(0, 0, w, h), 8, 8);
-
-                // 右上角微弱氟利昂蓝云母光泽
-                RadialGradientBrush glow = new RadialGradientBrush(
-                    Color.FromArgb(26, 0, 103, 192),
-                    Color.FromArgb(0, 0, 103, 192));
-                dc.DrawEllipse(glow, null, new Point(w * 0.85, h * 0.08), w * 0.55, h * 0.5);
-
-                VisualBrush vb = new VisualBrush(_rootFrame);
-                vb.Stretch = Stretch.None;
-                dc.DrawRectangle(vb, null, new Rect(0, 0, w, h));
+                DrawScreenshotFrame(dc, w, h, 1);
             }
+            SaveScreenshot(dv, w, h, outputPath);
+        }
 
+        public void CaptureCloseHoverPreview(string outputPath)
+        {
+            const int width = 560, height = 320;
+            Style original = _closeCaptionBtn.Style;
+            try
+            {
+                Style hover = new Style(typeof(Button), original);
+                hover.Setters.Add(new Setter(Control.BackgroundProperty, WinUiControls.CloseHoverBg));
+                hover.Setters.Add(new Setter(Control.ForegroundProperty, Brushes.White));
+                _closeCaptionBtn.Style = hover;
+                PrepareScreenshotLayout();
+
+                double w = _rootFrame.ActualWidth;
+                double h = _rootFrame.ActualHeight;
+                DrawingVisual dv = new DrawingVisual();
+                using (DrawingContext dc = dv.RenderOpen())
+                {
+                    dc.DrawRectangle(WinUiControls.BrushFromHex("#FFE6EAF0"), null, new Rect(0, 0, width, height));
+                    // 直接以两倍比例绘制同一棵视觉树，保留矢量线条与 16 像素圆角。
+                    dc.PushTransform(new TranslateTransform(width - 64 - 2 * w, 92));
+                    dc.PushTransform(new ScaleTransform(2, 2));
+                    DrawScreenshotFrame(dc, w, h, 0.5);
+                    dc.Pop();
+                    dc.Pop();
+                }
+                SaveScreenshot(dv, width, height, outputPath);
+            }
+            finally
+            {
+                _closeCaptionBtn.Style = original;
+                UpdateLayout();
+            }
+        }
+
+        private void DrawScreenshotFrame(DrawingContext dc, double w, double h, double stroke)
+        {
+            Rect bounds = new Rect(0, 0, w, h);
+            dc.PushClip(new RectangleGeometry(bounds, 8, 8));
+            LinearGradientBrush micaSim = new LinearGradientBrush(
+                Color.FromRgb(240, 243, 249), Color.FromRgb(246, 247, 251),
+                new Point(0, 0), new Point(1, 1));
+            dc.DrawRectangle(micaSim, null, bounds);
+            RadialGradientBrush glow = new RadialGradientBrush(
+                Color.FromArgb(26, 0, 103, 192), Color.FromArgb(0, 0, 103, 192));
+            dc.DrawEllipse(glow, null, new Point(w * 0.85, h * 0.08), w * 0.55, h * 0.5);
+
+            VisualBrush vb = new VisualBrush { AutoLayoutContent = false, Visual = _rootFrame };
+            vb.ViewboxUnits = BrushMappingMode.Absolute;
+            vb.Viewbox = new Rect(0, 0, _rootFrame.ActualWidth, _rootFrame.ActualHeight);
+            dc.DrawRectangle(vb, null, bounds);
+            dc.Pop();
+
+            // 描边居中于路径，内移半个笔宽使外缘与裁剪轮廓吻合。
+            double inset = stroke / 2;
+            dc.DrawRoundedRectangle(null, new Pen(WinUiControls.BrushFromHex("#22000000"), stroke),
+                new Rect(inset, inset, w - stroke, h - stroke), 8 - inset, 8 - inset);
+        }
+
+        private static void SaveScreenshot(Visual visual, int w, int h, string outputPath)
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(outputPath)));
             RenderTargetBitmap rtb = new RenderTargetBitmap(w, h, 96, 96, PixelFormats.Pbgra32);
-            rtb.Render(dv);
+            rtb.Render(visual);
 
             PngBitmapEncoder enc = new PngBitmapEncoder();
             enc.Frames.Add(BitmapFrame.Create(rtb));

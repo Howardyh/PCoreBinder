@@ -3,6 +3,7 @@ using System.IO;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
+using System.Windows.Data;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
@@ -11,6 +12,8 @@ using System.Windows.Shapes;
 
 namespace PCoreBinder
 {
+    public enum CaptionButtonKind { Minimize, Maximize, Restore, Close }
+
     public static class WinUiControls
     {
         // 主字体与图标字体
@@ -258,33 +261,105 @@ namespace PCoreBinder
             return btn;
         }
 
-        public static Button CreateIconOnlyButton(string iconGlyph, string tooltip, bool isDangerClose)
-        {
-            Button btn = new Button();
-            btn.Width = isDangerClose ? 44 : 42;
-            btn.Height = 32;
-            btn.ToolTip = tooltip;
-            TextBlock tb = new TextBlock();
-            tb.Text = iconGlyph;
-            tb.FontFamily = IconFont;
-            tb.FontSize = 10;
-            tb.HorizontalAlignment = HorizontalAlignment.Center;
-            tb.VerticalAlignment = VerticalAlignment.Center;
-            btn.Content = tb;
+        private static readonly Style CaptionActive = BuildCaptionStyle(false, true);
+        private static readonly Style CaptionInactive = BuildCaptionStyle(false, false);
+        private static readonly Style CloseActive = BuildCaptionStyle(true, true);
+        private static readonly Style CloseInactive = BuildCaptionStyle(true, false);
 
-            Brush hoverBg = isDangerClose ? CloseHoverBg : BrushFromHex("#10000000");
-            Brush pressBg = isDangerClose ? BrushFromHex("#FFA62316") : BrushFromHex("#1A000000");
-            Style st = BuildFluentButtonStyle(Brushes.Transparent, hoverBg, pressBg, TextSecondary, Brushes.Transparent, new CornerRadius(0), new Thickness(0));
-            if (isDangerClose)
+        private static Style BuildCaptionStyle(bool close, bool active)
+        {
+            // 常态颜色只设在 Style 上，按下触发器排在悬停之后，二者同时生效时按下优先。
+            Style style = new Style(typeof(Button));
+            style.Setters.Add(new Setter(Control.ForegroundProperty, active ? TextPrimary : BrushFromHex("#60000000")));
+            style.Setters.Add(new Setter(Control.BackgroundProperty, Brushes.Transparent));
+
+            Trigger hover = new Trigger { Property = UIElement.IsMouseOverProperty, Value = true };
+            hover.Setters.Add(new Setter(Control.BackgroundProperty, close ? CloseHoverBg : BrushFromHex("#0F000000")));
+            hover.Setters.Add(new Setter(Control.ForegroundProperty, close ? Brushes.White : TextPrimary));
+            style.Triggers.Add(hover);
+
+            Trigger pressed = new Trigger { Property = ButtonBase.IsPressedProperty, Value = true };
+            pressed.Setters.Add(new Setter(Control.BackgroundProperty, BrushFromHex(close ? "#FFB2271A" : "#19000000")));
+            pressed.Setters.Add(new Setter(Control.ForegroundProperty, close ? Brushes.White : TextSecondary));
+            style.Triggers.Add(pressed);
+            return style;
+        }
+
+        public static Button CreateCaptionButton(CaptionButtonKind kind, CornerRadius cornerRadius)
+        {
+            Button button = new Button
             {
-                Trigger hoverFg = new Trigger();
-                hoverFg.Property = UIElement.IsMouseOverProperty;
-                hoverFg.Value = true;
-                hoverFg.Setters.Add(new Setter(Control.ForegroundProperty, Brushes.White));
-                st.Triggers.Add(hoverFg);
+                Width = 46, Height = 36, Margin = new Thickness(0), Padding = new Thickness(0),
+                BorderThickness = new Thickness(0), Focusable = false,
+                UseLayoutRounding = true, SnapsToDevicePixels = true
+            };
+            FrameworkElementFactory border = new FrameworkElementFactory(typeof(Border), "RootBorder");
+            border.SetValue(FrameworkElement.WidthProperty, 46.0);
+            border.SetValue(FrameworkElement.HeightProperty, 36.0);
+            border.SetValue(Border.BorderThicknessProperty, new Thickness(0));
+            border.SetValue(FrameworkElement.UseLayoutRoundingProperty, true);
+            border.SetValue(UIElement.SnapsToDevicePixelsProperty, true);
+            border.SetValue(Border.BackgroundProperty, new TemplateBindingExtension(Control.BackgroundProperty));
+            border.SetValue(Border.CornerRadiusProperty, new TemplateBindingExtension(Border.CornerRadiusProperty));
+            FrameworkElementFactory presenter = new FrameworkElementFactory(typeof(ContentPresenter));
+            // 只对按钮和底色取整，保留图标的半 DIP 描边和几何中心。
+            presenter.SetValue(FrameworkElement.UseLayoutRoundingProperty, false);
+            presenter.SetValue(UIElement.SnapsToDevicePixelsProperty, false);
+            presenter.SetValue(FrameworkElement.HorizontalAlignmentProperty, HorizontalAlignment.Center);
+            presenter.SetValue(FrameworkElement.VerticalAlignmentProperty, VerticalAlignment.Center);
+            border.AppendChild(presenter);
+            button.Template = new ControlTemplate(typeof(Button)) { VisualTree = border };
+            UpdateCaptionButtonVisual(button, kind, cornerRadius, true);
+            return button;
+        }
+
+        public static void UpdateCaptionButtonVisual(Button button, CaptionButtonKind kind,
+            CornerRadius cornerRadius, bool isWindowActive)
+        {
+            button.Style = kind == CaptionButtonKind.Close
+                ? (isWindowActive ? CloseActive : CloseInactive)
+                : (isWindowActive ? CaptionActive : CaptionInactive);
+            button.SetValue(Border.CornerRadiusProperty, cornerRadius);
+
+            Canvas current = button.Content as Canvas;
+            if (current != null && object.Equals(current.Tag, kind)) return;
+            Canvas canvas = new Canvas
+            {
+                Width = 10, Height = 10, Tag = kind, IsHitTestVisible = false,
+                UseLayoutRounding = false, SnapsToDevicePixels = false
+            };
+            System.Windows.Shapes.Path path = new System.Windows.Shapes.Path { StrokeThickness = 1.0 };
+            path.SetBinding(Shape.StrokeProperty, new Binding("Foreground") { Source = button });
+            switch (kind)
+            {
+                case CaptionButtonKind.Minimize:
+                    button.ToolTip = "最小化";
+                    path.Data = Geometry.Parse("M 0,5 L 10,5");
+                    RenderOptions.SetEdgeMode(path, EdgeMode.Aliased);
+                    break;
+                case CaptionButtonKind.Maximize:
+                    button.ToolTip = "最大化";
+                    path.Data = new RectangleGeometry(new Rect(0.5, 0.5, 9, 9), 0.75, 0.75);
+                    break;
+                case CaptionButtonKind.Restore:
+                    button.ToolTip = "向下还原";
+                    GeometryGroup restore = new GeometryGroup();
+                    restore.Children.Add(new RectangleGeometry(new Rect(0.5, 2.5, 7.5, 7.0)));
+                    restore.Children.Add(Geometry.Parse("M 2.5,2.5 L 2.5,0.5 L 9.5,0.5 L 9.5,7.5 L 8.0,7.5"));
+                    path.Data = restore;
+                    break;
+                case CaptionButtonKind.Close:
+                    button.ToolTip = "关闭";
+                    path.StrokeThickness = 1.15;
+                    path.StrokeStartLineCap = PenLineCap.Round;
+                    path.StrokeEndLineCap = PenLineCap.Round;
+                    path.Data = Geometry.Parse("M 0.5,0.5 L 9.5,9.5 M 9.5,0.5 L 0.5,9.5");
+                    break;
+                default:
+                    throw new ArgumentOutOfRangeException("kind");
             }
-            btn.Style = st;
-            return btn;
+            canvas.Children.Add(path);
+            button.Content = canvas;
         }
 
         // 文字和图标继承按钮样式的 Foreground，切换选中样式时同时更新。

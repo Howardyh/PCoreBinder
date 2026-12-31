@@ -71,6 +71,8 @@ namespace PCoreBinder
         private sealed class InstanceState
         {
             internal string Key;
+            internal string ProcessName;
+            internal bool ManualPCoreBound;
             internal bool SkipGame;
             internal BackgroundOverride Background;
             internal bool GameApplied;
@@ -227,17 +229,22 @@ namespace PCoreBinder
             return index;
         }
 
+        private bool InstanceExited(ProcessIndex index, int pid, string name, string key)
+        {
+            long created;
+            return !index.Live.Contains(pid) ||
+                (!index.UnresolvedNames.Contains(pid) && !index.Find(name).Contains(pid)) ||
+                (index.CreationTimes != null && index.CreationTimes.TryGetValue(pid, out created) &&
+                 created > 0 && key != _guard.BuildInstanceKey(pid, created));
+        }
+
         private void PruneExitedInstances(ProcessIndex index)
         {
             foreach (int pid in new List<int>(_tracked.Keys))
             {
                 SavedMaskRecord record = _tracked[pid];
-                long created;
                 // 暂停时同样清理已复用的 PID。缺少时间或名称证据时保留可还原的快照。
-                if (!index.Live.Contains(pid) ||
-                    (!index.UnresolvedNames.Contains(pid) && !index.Find(record.ProcessName).Contains(pid)) ||
-                    (index.CreationTimes != null && index.CreationTimes.TryGetValue(pid, out created) &&
-                     created > 0 && record.InstanceKey != _guard.BuildInstanceKey(pid, created)))
+                if (InstanceExited(index, pid, record.ProcessName, record.InstanceKey))
                 {
                     _tracked.Remove(pid);
                     _instances.Remove(pid);
@@ -246,7 +253,12 @@ namespace PCoreBinder
             }
             foreach (int pid in new List<int>(_instances.Keys))
             {
-                if (!index.Live.Contains(pid)) _instances.Remove(pid);
+                InstanceState instance = _instances[pid];
+                // 无还原快照的 AlreadyBound 也要在已知 PID 改属其他映像时停止回读。
+                if (!index.Live.Contains(pid) || (!_tracked.ContainsKey(pid) &&
+                    (instance.GameApplied || instance.ManualPCoreBound) &&
+                    InstanceExited(index, pid, instance.ProcessName, instance.Key)))
+                    _instances.Remove(pid);
             }
         }
 
@@ -296,6 +308,103 @@ namespace PCoreBinder
             return AffinityKind.Custom;
         }
 
+        // 仅由托盘悬浮预览按需调用。与巡检共用 UI 线程，不建立全系统进程索引。
+        public List<string> GetEffectivePCoreProcessLabels()
+        {
+            List<string> labels = new List<string>();
+            HashSet<string> seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (string name in EffectivePCoreNames())
+            {
+                if (!string.IsNullOrEmpty(name) && seen.Add(name))
+                    labels.Add(FormatEffectiveProcessLabel(name));
+            }
+            return labels;
+        }
+
+        private IEnumerable<string> EffectivePCoreNames()
+        {
+            if (_isDemoMode)
+            {
+                foreach (PresetItem preset in _config.Presets)
+                    if (preset.RuntimeStatusKind == "pcore")
+                        yield return AntiCheatGuard.NormalizeProcessName(preset.ProcessName);
+                yield break;
+            }
+
+            foreach (SavedMaskRecord saved in _tracked.Values)
+            {
+                if (saved.Background) continue;
+                InstanceState instance;
+                _instances.TryGetValue(saved.Pid, out instance);
+                if (IsEffectivePCore(saved.Pid, saved.ProcessName, saved.InstanceKey, saved, instance))
+                    yield return saved.ProcessName;
+            }
+            // AlreadyBound 无需写入，也就没有还原快照。已有快照的 PID 不重复打开。
+            List<int> reused = new List<int>();
+            foreach (KeyValuePair<int, InstanceState> entry in _instances)
+            {
+                InstanceState instance = entry.Value;
+                if ((!instance.GameApplied && !instance.ManualPCoreBound) || instance.SkipGame ||
+                    _tracked.ContainsKey(entry.Key)) continue;
+                // 暂停或撤销规则后保留本次实例的策略，重新启用时仍尊重外部调整。
+                if (!instance.ManualPCoreBound &&
+                    (!_config.AutoMonitorEnabled || !IsPresetName(instance.ProcessName, true))) continue;
+                if (IsEffectivePCore(entry.Key, instance.ProcessName, instance.Key, null, instance, reused))
+                    yield return instance.ProcessName;
+            }
+            foreach (int pid in reused)
+                if (!_tracked.ContainsKey(pid)) _instances.Remove(pid);
+        }
+
+        private bool IsEffectivePCore(int pid, string name, string expectedKey, SavedMaskRecord saved,
+            InstanceState instance, List<int> reused = null)
+        {
+            if (string.IsNullOrEmpty(name) || string.IsNullOrEmpty(expectedKey)) return false;
+            bool soft = saved != null ? saved.OriginalCpuSetIds != null :
+                (instance != null ? instance.Soft : _config.UseSoftCpuSets);
+            // 直接使用守卫的只读入口，避免巡检版 Inspect 在 PID 复用时修改 _tracked。
+            ApplyResult state = _guard.Inspect(pid, name + ".exe", soft);
+            if (state.Status == ApplyStatus.AccessDeniedNow) ReportFailure(state, false);
+            if (state.Status != ApplyStatus.Success) return false;
+            if (state.InstanceKey != expectedKey)
+            {
+                if (saved == null && reused != null) reused.Add(pid);
+                return false;
+            }
+            if (soft)
+            {
+                AffinityKind sets = ClassifyCpuSets(state.PreviousCpuSetIds, _topology.PCoreCpuSetIds,
+                    _topology.PCorePrimaryCpuSetIds, _topology.ECoreCpuSetIds);
+                if (sets != AffinityKind.PCoreOnly && sets != AffinityKind.PCorePrimary) return false;
+                ulong targetMask = _topology.GetEffectivePCoreMask(sets == AffinityKind.PCorePrimary);
+                return !AntiCheatGuard.ConflictsWithHardMask(state.PreviousMask, targetMask);
+            }
+
+            AffinityKind kind = _topology.ClassifyAffinity(state.PreviousMask);
+            if (kind == AffinityKind.PCoreOnly || kind == AffinityKind.PCorePrimary) return true;
+            // 同构拓扑的大核掩码可能就是全核，ClassifyAffinity 会优先返回 AllCores。
+            ulong applied = saved != null && saved.AppliedMask != 0 ? saved.AppliedMask :
+                _topology.GetEffectivePCoreMask(instance != null ? instance.PrimaryOnly : _config.PrimaryThreadsOnly);
+            return !_topology.IsHybrid && state.PreviousMask != 0 && state.PreviousMask == applied;
+        }
+
+        private string FormatEffectiveProcessLabel(string normalizedName)
+        {
+            // 内部名称只去过一次后缀，保留 dual.exe.exe 这样的合法文件名。
+            string exeName = AntiCheatGuard.EnsureExeSuffix(normalizedName + ".exe");
+            foreach (PresetItem preset in _config.Presets)
+            {
+                if (!string.Equals(AntiCheatGuard.NormalizeProcessName(preset.ProcessName), normalizedName,
+                    StringComparison.OrdinalIgnoreCase)) continue;
+                string display = (preset.DisplayName ?? string.Empty).Trim();
+                if (display.Length > 0 && !string.Equals(display, exeName, StringComparison.OrdinalIgnoreCase) &&
+                    !string.Equals(display, normalizedName, StringComparison.OrdinalIgnoreCase))
+                    return string.Format("{0} ({1})", display, exeName);
+                break;
+            }
+            return exeName;
+        }
+
         private bool IsTarget(ApplyResult state, bool background, bool soft)
         {
             ulong target = background ? _topology.ECoreMask : _topology.GetEffectivePCoreMask(_config.PrimaryThreadsOnly);
@@ -322,7 +431,10 @@ namespace PCoreBinder
                 // 从还原成功起，旧策略就已失效。后续读取或写入替代策略可能失败。
                 InstanceState instance;
                 if (_instances.TryGetValue(record.Pid, out instance) && instance.Key == record.InstanceKey)
+                {
                     instance.GameApplied = false;
+                    instance.ManualPCoreBound = false;
+                }
             }
             return result;
         }
@@ -407,10 +519,17 @@ namespace PCoreBinder
             InstanceState instance = Instance(pid, state.InstanceKey);
             if (!background)
             {
+                instance.ProcessName = name;
+                if (manual || result.Status == ApplyStatus.Success) instance.ManualPCoreBound = manual;
                 instance.GameApplied = automatic || IsPresetName(name);
                 instance.Soft = soft;
                 instance.PrimaryOnly = _config.PrimaryThreadsOnly;
                 instance.SkipGame = false;
+            }
+            else
+            {
+                instance.GameApplied = false;
+                instance.ManualPCoreBound = false;
             }
             if (manual) instance.Background = background ? BackgroundOverride.None : BackgroundOverride.UntilProcessExits;
             return result;
@@ -746,11 +865,11 @@ namespace PCoreBinder
             return result;
         }
 
-        private bool IsPresetName(string name)
+        private bool IsPresetName(string name, bool enabledOnly = false)
         {
             return _config.Presets.Exists(delegate(PresetItem preset)
             {
-                return string.Equals(AntiCheatGuard.NormalizeProcessName(preset.ProcessName), name,
+                return (!enabledOnly || preset.Enabled) && string.Equals(AntiCheatGuard.NormalizeProcessName(preset.ProcessName), name,
                     StringComparison.OrdinalIgnoreCase);
             });
         }
@@ -759,6 +878,7 @@ namespace PCoreBinder
         {
             InstanceState instance = Instance(pid, key);
             instance.GameApplied = false;
+            instance.ManualPCoreBound = false;
             if (background)
                 instance.Background = _autoDemotionActive ? BackgroundOverride.UntilGameEnds : BackgroundOverride.None;
             else if (IsPresetName(name))

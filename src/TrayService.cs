@@ -1,8 +1,12 @@
 using System;
+using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Text;
+using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Windows.Forms;
+using System.Windows.Threading;
 
 namespace PCoreBinder
 {
@@ -212,14 +216,39 @@ namespace PCoreBinder
         }
     }
 
+    public sealed class TrayHoverSnapshot
+    {
+        public bool AutoMonitorEnabled { get; set; }
+        public PowerPlanInfo PowerPlan { get; set; }
+        public IList<string> ActivePCoreProcesses { get; set; }
+    }
+
     public class TrayService : IDisposable
     {
+        private static readonly FieldInfo IconWindowField = NotifyIconField("window");
+        private static readonly FieldInfo IconIdField = NotifyIconField("id");
         private NotifyIcon _notifyIcon;
         private ToolStripMenuItem _autoMonitorItem;
         private Icon _icon;
         private WinUiLightMenuRenderer _renderer;
         private readonly Font _normalFont = new Font("Microsoft YaHei UI", 9.25f, FontStyle.Regular);
         private readonly Font _boldFont = new Font("Microsoft YaHei UI", 9.25f, FontStyle.Bold);
+        private readonly Dispatcher _dispatcher = Dispatcher.CurrentDispatcher;
+        private readonly DispatcherTimer _hoverDelay;
+        private readonly DispatcherTimer _leaveTimer;
+        private TrayHoverPopup _hoverPopup;
+        private NativeMethods.POINT _pendingAnchor;
+        private NativeMethods.POINT _lastIconPoint;
+        private NativeMethods.RECT _lastIconRect;
+        private bool _hasLastIconRect;
+        private int _lastIconMove;
+        private bool _disposed;
+
+        public Func<TrayHoverSnapshot> HoverSnapshotProvider { get; set; }
+        public bool IsPopupVisible
+        {
+            get { return !_disposed && _hoverPopup != null && _hoverPopup.IsShowing && _hoverPopup.IsVisible; }
+        }
 
         public event Action ShowRequested;
         public event Action ToggleAutoMonitorRequested;
@@ -238,10 +267,17 @@ namespace PCoreBinder
 
         public TrayService(bool initialAutoMonitor)
         {
+            // NotifyIcon 的消息窗口和两个定时器都由 MainWindow 所在的 STA 线程创建和驱动。
+            _hoverDelay = new DispatcherTimer(DispatcherPriority.Normal, _dispatcher);
+            _hoverDelay.Interval = TimeSpan.FromMilliseconds(120);
+            _hoverDelay.Tick += ConfirmHover;
+            _leaveTimer = new DispatcherTimer(DispatcherPriority.Normal, _dispatcher);
+            _leaveTimer.Interval = TimeSpan.FromMilliseconds(80);
+            _leaveTimer.Tick += CheckPointer;
             _notifyIcon = new NotifyIcon();
             _icon = LoadAppIcon();
             _notifyIcon.Icon = _icon;
-            _notifyIcon.Text = "PCoreBinder - 游戏大核助手";
+            _notifyIcon.Text = string.Empty;
 
             _renderer = new WinUiLightMenuRenderer();
             ContextMenuStrip menu = new ContextMenuStrip();
@@ -316,11 +352,159 @@ namespace PCoreBinder
                 delegate { if (ExitRequested != null) ExitRequested(); }));
 
             _notifyIcon.ContextMenuStrip = menu;
+            menu.Opening += delegate { HidePopupImmediately(); };
+            _notifyIcon.MouseMove += OnIconMouseMove;
+            _notifyIcon.MouseDown += delegate { HidePopupImmediately(); };
             _notifyIcon.DoubleClick += delegate
             {
-                if (ShowRequested != null) ShowRequested();
+                HidePopupImmediately();
+                if (!_disposed && ShowRequested != null) ShowRequested();
             };
             _notifyIcon.Visible = true;
+        }
+
+        private static bool Within(NativeMethods.POINT a, NativeMethods.POINT b, int radius)
+        {
+            long dx = (long)a.X - b.X, dy = (long)a.Y - b.Y;
+            return dx * dx + dy * dy <= radius * radius;
+        }
+
+        private static FieldInfo NotifyIconField(string name)
+        {
+            try { return typeof(NotifyIcon).GetField(name, BindingFlags.Instance | BindingFlags.NonPublic); }
+            catch (System.Security.SecurityException) { return null; }
+        }
+
+        private bool IsIconVisible()
+        {
+            return !_disposed && !_dispatcher.HasShutdownStarted && _notifyIcon != null &&
+                _notifyIcon.Visible && _notifyIcon.Icon != null;
+        }
+
+        private bool TryGetNotifyIconRect(out NativeMethods.RECT rect)
+        {
+            rect = new NativeMethods.RECT();
+            if (!IsIconVisible() || IconWindowField == null || IconIdField == null) return false;
+            try
+            {
+                NativeWindow window = IconWindowField.GetValue(_notifyIcon) as NativeWindow;
+                object id = IconIdField.GetValue(_notifyIcon);
+                if (window == null || window.Handle == IntPtr.Zero || !(id is int)) return false;
+                NativeMethods.NOTIFYICONIDENTIFIER identifier = new NativeMethods.NOTIFYICONIDENTIFIER
+                {
+                    cbSize = (uint)Marshal.SizeOf(typeof(NativeMethods.NOTIFYICONIDENTIFIER)),
+                    hWnd = window.Handle, uID = unchecked((uint)(int)id), guidItem = Guid.Empty
+                };
+                return NativeMethods.Shell_NotifyIconGetRect(ref identifier, out rect) == 0 &&
+                    rect.Right > rect.Left && rect.Bottom > rect.Top;
+            }
+            catch (Exception)
+            {
+                // WinForms 私有实现或 Shell 不可用时，保留距离和时间判定。
+                return false;
+            }
+        }
+
+        internal static bool IsPointInRect(NativeMethods.POINT pt, NativeMethods.RECT rect)
+        {
+            return pt.X >= rect.Left && pt.X < rect.Right && pt.Y >= rect.Top && pt.Y < rect.Bottom;
+        }
+
+        internal static bool ShouldHideWithoutRect(NativeMethods.POINT cursor, NativeMethods.POINT last, uint elapsed)
+        {
+            return !Within(cursor, last, 16) || elapsed > 5000;
+        }
+
+        private bool RefreshIconRect()
+        {
+            NativeMethods.RECT rect;
+            if (!TryGetNotifyIconRect(out rect)) return false;
+            _lastIconRect = rect;
+            _hasLastIconRect = true;
+            return true;
+        }
+
+        private void OnIconMouseMove(object sender, MouseEventArgs e)
+        {
+            if (!IsIconVisible()) { HidePopupImmediately(); return; }
+            if (Menu.Visible || Control.MouseButtons != MouseButtons.None || HoverSnapshotProvider == null) return;
+            NativeMethods.POINT cursor;
+            if (!NativeMethods.GetCursorPos(out cursor)) return;
+            bool hasRect = RefreshIconRect();
+            if (!hasRect && !IsPointInRect(cursor, _lastIconRect)) _hasLastIconRect = false;
+            if (hasRect && !IsPointInRect(cursor, _lastIconRect))
+            {
+                HidePopupSmoothly();
+                return;
+            }
+            _lastIconPoint = cursor;
+            _lastIconMove = Environment.TickCount;
+            if (IsPopupVisible || (_hoverDelay.IsEnabled && (hasRect || Within(cursor, _pendingAnchor, 28)))) return;
+            _pendingAnchor = cursor;
+            _hoverDelay.Stop();
+            _hoverDelay.Start();
+        }
+
+        private void ConfirmHover(object sender, EventArgs e)
+        {
+            _hoverDelay.Stop();
+            NativeMethods.POINT cursor;
+            if (!IsIconVisible() || Menu.Visible || HoverSnapshotProvider == null ||
+                !NativeMethods.GetCursorPos(out cursor)) return;
+            RefreshIconRect();
+            if (_hasLastIconRect ? !IsPointInRect(cursor, _lastIconRect) :
+                !Within(cursor, _pendingAnchor, 28)) return;
+            TrayHoverSnapshot snapshot = HoverSnapshotProvider();
+            if (_disposed || snapshot == null) return;
+            if (_hoverPopup == null)
+            {
+                _hoverPopup = new TrayHoverPopup();
+                _hoverPopup.Closed += delegate { _hoverPopup = null; };
+            }
+            _hoverPopup.UpdateContent(snapshot.AutoMonitorEnabled, snapshot.PowerPlan, snapshot.ActivePCoreProcesses);
+            _hoverPopup.ShowNearTray(cursor);
+            if (IsPopupVisible) _leaveTimer.Start();
+        }
+
+        private void CheckPointer(object sender, EventArgs e)
+        {
+            NativeMethods.POINT cursor;
+            if (!IsIconVisible() || !IsPopupVisible || !NativeMethods.GetCursorPos(out cursor))
+            {
+                HidePopupImmediately();
+                return;
+            }
+            RefreshIconRect();
+            bool left = _hasLastIconRect ? !IsPointInRect(cursor, _lastIconRect) :
+                ShouldHideWithoutRect(cursor, _lastIconPoint, unchecked((uint)(Environment.TickCount - _lastIconMove)));
+            if (left || !_hoverPopup.IsAnchorVisible) HidePopupSmoothly();
+        }
+
+        private void HidePopupSmoothly()
+        {
+            _hoverDelay.Stop();
+            _leaveTimer.Stop();
+            if (_hoverPopup != null) _hoverPopup.HideSmoothly();
+        }
+
+        private void HidePopupImmediately()
+        {
+            _hoverDelay.Stop();
+            _leaveTimer.Stop();
+            if (_hoverPopup != null) _hoverPopup.HideImmediately();
+        }
+
+        public void RefreshVisiblePopup()
+        {
+            if (!_dispatcher.CheckAccess())
+            {
+                if (!_dispatcher.HasShutdownStarted) _dispatcher.BeginInvoke(new Action(RefreshVisiblePopup));
+                return;
+            }
+            if (!IsPopupVisible || HoverSnapshotProvider == null) return;
+            TrayHoverSnapshot snapshot = HoverSnapshotProvider();
+            if (snapshot != null && IsPopupVisible)
+                _hoverPopup.UpdateContent(snapshot.AutoMonitorEnabled, snapshot.PowerPlan, snapshot.ActivePCoreProcesses);
         }
 
         private static ToolStripSeparator CreateSeparator()
@@ -363,15 +547,7 @@ namespace PCoreBinder
             {
                 _autoMonitorItem.Checked = autoMonitorEnabled;
             }
-            string status = string.Format("PCoreBinder | {0} | 游戏:{1} 后台:{2}",
-                autoMonitorEnabled ? "监控中" : "已暂停",
-                boundGames,
-                demotedBg);
-            if (status.Length > 63)
-            {
-                status = status.Substring(0, 63);
-            }
-            _notifyIcon.Text = status;
+            _notifyIcon.Text = string.Empty;
         }
 
         public void ShowBalloon(string title, string message)
@@ -387,8 +563,17 @@ namespace PCoreBinder
 
         public void Dispose()
         {
+            _dispatcher.VerifyAccess();
+            if (_disposed) return;
+            _disposed = true;
+            HoverSnapshotProvider = null;
+            HidePopupImmediately();
+            _hoverDelay.Tick -= ConfirmHover;
+            _leaveTimer.Tick -= CheckPointer;
+            if (_hoverPopup != null) _hoverPopup.Close();
             if (_notifyIcon != null)
             {
+                _notifyIcon.MouseMove -= OnIconMouseMove;
                 ContextMenuStrip menu = _notifyIcon.ContextMenuStrip;
                 // 即使菜单刚被隐藏也要结束 WinForms 菜单模式，再停止 WPF 消息循环。
                 if (menu != null) menu.Close();

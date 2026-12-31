@@ -7,7 +7,7 @@
   Windows 11 x64 · Intel 混合架构 · WinUI 3 风格 · 单文件免安装 · MIT
 </p>
 <p align="center">
-  <a href="https://github.com/Howardyh/PCoreBinder/releases/download/v1.0.0/PCoreBinder.exe"><strong>⬇️ 下载 PCoreBinder.exe</strong></a> ·
+  <a href="https://github.com/Howardyh/PCoreBinder/releases/download/v1.1.0/PCoreBinder.exe"><strong>⬇️ 下载 PCoreBinder.exe</strong></a> ·
   <a href="#start">30 秒上手</a> · <a href="#guide">看图学操作</a> · <a href="#faq">常见问题</a>
 </p>
 
@@ -190,7 +190,7 @@
 <a id="tray"></a>
 ### 📥 系统托盘常驻操作
 
-右上角 **－** 最小化到任务栏，**□** 最大化或还原，**×** 隐藏窗口并常驻托盘。找不到芯片图标时，点任务栏时钟旁的 **∧** 展开隐藏图标。悬停可看监控状态和游戏、后台进程计数。**双击图标** 或 **再次运行 PCoreBinder.exe** 都能唤醒已有窗口。
+右上角 **－** 最小化到任务栏，**□** 最大化或还原，**×** 隐藏窗口并常驻托盘。找不到芯片图标时，点任务栏时钟旁的 **∧** 展开隐藏图标。悬停可弹出浅色圆角预览卡片，查看监控状态、当前电脑电源计划与已生效的大核绑定进程（纯预览不抢焦点，移开自动消失）。**双击图标** 或 **再次运行 PCoreBinder.exe** 都能唤醒已有窗口。
 
 右键芯片图标，浅色圆角菜单里有 6 个操作。
 
@@ -221,10 +221,10 @@ PCoreBinder 通过 Windows 提供的进程管理功能调整核心设置。它�
 <a id="checksum"></a>
 ### ❓ 火绒或 Windows Defender 提示风险，怎么校验 SHA-256、确认误报和加白？
 
-🔎 **v1.0.0 下载文件核对**　`PCoreBinder.exe` 共 **203,776 字节（199 KiB）**，对应的 SHA-256 如下。自行编译生成的文件可能有不同的摘要。
+🔎 **v1.1.0 下载文件核对**　`PCoreBinder.exe` 共 **241,152 字节（235.5 KiB）**，对应的 SHA-256 如下。自行编译生成的文件可能有不同的摘要。
 
 ```text
-E11403CECFEA6D8DF30254E53E097E8955F73318C4A9E389DB6CBDDC89162BA2
+F29B315C51D31EC836CF64D3A7848425B46921EA9AA8CF4F66CAE8D0AD041DFC
 ```
 
 1. **先暂停运行。** 在安全软件中查看告警名称、文件完整路径和隔离记录，核对是否来自上方下载页。遇到来源不明的副本，请保留隔离。
